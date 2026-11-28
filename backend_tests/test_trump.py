@@ -247,11 +247,12 @@ class TrumpedCandidatesTests(unittest.TestCase):
         self.assertEqual([c['hash'] for c in cands], ['a', 's'])
 
     def test_another_group_on_the_pm_tracker_is_not_preselected_past_the_exact_name(self):
-        """It scores 1.0 too — title, year, resolution and source outweigh the
-        group — so the old equal-score swap to the PM's tracker picked it."""
+        """It scored 1.0 too while the score was capped — title, year,
+        resolution and source outweighed the group — so the old equal-score
+        swap to the PM's tracker picked it. It scores below 1.0 now."""
         rows = [self._row('s', self.LS_OLD.replace(' ', '.'), 'sorrel.test'),
                 self._row('h', 'Late.Summer.1991.1080p.BluRay.x264-HANDJOB', 'arvel.test')]
-        self.assertEqual(score_release_match(self.LS_OLD, rows[1]['name'])[0], 1.0)
+        self.assertLess(score_release_match(self.LS_OLD, rows[1]['name'])[0], 0.8)
         auto, cands = rank_trumped_candidates(rows, self.LS_OLD, self.PM, self.LS_NEW)
         self.assertEqual(auto['hash'], 's')
         self.assertEqual(cands[0]['hash'], 'h', 'still listed first')
@@ -720,6 +721,29 @@ class RankReleaseMatchesTests(unittest.TestCase):
         self.assertIn("2020", ranked[0]["name"])
         self.assertEqual(ranked[0]["match"]["year"], "same")
         self.assertEqual(ranked[1]["match"]["year"], "partial")
+
+    def test_a_field_that_differs_is_never_a_full_score(self):
+        """The sum was capped at 1.0, and an identical title alone is 1.0, so
+        the same film at another resolution from the same group read 100%
+        beside its RES✗ — as did nearly every same-title release."""
+        q = "Rattlewood 1995 1080p BluRay DTS x264-GRP"
+        self.assertEqual(score_release_match(q, "Rattlewood.1995.1080p.BluRay.DTS.x264-GRP.mkv")[0], 1.0)
+        for name, key in (("Rattlewood.1995.720p.BluRay.DTS.x264-GRP.mkv", "res"),
+                          ("Rattlewood.1995.1080p.WEB-DL.DTS.x264-GRP.mkv", "source"),
+                          ("Rattlewood.1995.1080p.BluRay.DTS.x264-OTHER.mkv", "group"),
+                          ("Rattlewood.1995.1080p.BluRay.FLAC.x264-GRP.mkv", "audio")):
+            score, brk = score_release_match(q, name)
+            self.assertEqual(brk[key], "diff", name)
+            self.assertLess(score, 1.0, name)
+        s720, _ = score_release_match(q, "Rattlewood.1995.720p.BluRay.DTS.x264-GRP.mkv")
+        self.assertLess(s720, 0.8, "a resolution that differs isn't shown green")
+        worst, _ = score_release_match(q, "Rattlewood.1995.2160p.WEB-DL.FLAC.x265-OTHER.mkv")
+        self.assertLess(worst, 0.5, "the same title in another encode on every count is shown red")
+
+    def test_a_field_one_name_doesnt_state_neither_helps_nor_hurts(self):
+        q = "Rattlewood 1995 1080p BluRay DTS x264-GRP"
+        self.assertEqual(score_release_match(q, "Rattlewood.1995.1080p.BluRay")[0], 1.0)
+        self.assertEqual(score_release_match("Rattlewood 1995", "Rattlewood.1995.720p.BluRay.x264-GRP")[0], 1.0)
 
 
 class TitleSoftMatchTests(unittest.TestCase):

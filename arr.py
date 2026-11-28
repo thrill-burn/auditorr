@@ -1221,12 +1221,21 @@ def _score_match_features(q, c):
     b['anchor'] = 'same' if (q['anchor'] and c['anchor']) else ''
 
     score = title_sim   # title dominates; quality only refines below
+    # The score had every field both names state agreed. The sum is divided by
+    # it, so 1.0 is an identical title and no field that disagrees. The sum was
+    # capped at 1.0 instead, and an identical title alone is 1.0, so nearly every
+    # same-title release read 100%: a 720p beside the 1080p the PM named was
+    # 1.0 − 0.20 + 0.10 + 0.18 + 0.08, capped. A field one name doesn't state is
+    # left out of both, so it neither helps nor hurts.
+    best = 1.0
 
     def field(key, w_same, w_diff):
+        nonlocal best
         qv, cv = q[key], c[key]
         if not qv or not cv:
             b[key] = ''
             return 0.0
+        best += w_same
         if qv == cv:
             b[key] = 'same'
             return w_same
@@ -1241,10 +1250,10 @@ def _score_match_features(q, c):
 
     # A title-gated candidate always stays visible (min 0.05) so the user can
     # vet it; only true gate failures return 0.
-    score = max(0.05, min(1.0, score))
+    score = max(0.05, score / best)
     if b['year'] == 'partial':
-        # After the cap, so an exact-year twin outranks the ±1 rendering even
-        # when both saturate at 1.0.
+        # After the division, so an exact-year twin outranks the ±1 rendering
+        # even when every field agrees on both.
         score = max(0.05, score - 0.02)
     return score, b
 
@@ -1284,9 +1293,8 @@ def rank_trumped_candidates(rows, title, indexer='', new_title=''):
 
     **A torrent named like the replacement goes last, flagged `replacement`,
     and is never pre-selected.** `repack` and `proper` are noise to the fuzzy
-    score and it saturates at 1.0, so a REPACK already in the client scores
-    what the original does — and it sits on the PM's tracker, where it was
-    grabbed. The old tie-break swapped the seed to the PM's tracker's first
+    score, so a REPACK already in the client scores exactly what the original
+    does — and it sits on the PM's tracker, where it was grabbed. The old tie-break swapped the seed to the PM's tracker's first
     equal score, which could be the replacement: offered up for deletion,
     pre-selected. Where the two names' groups differ, "like the replacement"
     is the new name's group — a third group's release shares words with both
@@ -1296,8 +1304,8 @@ def rank_trumped_candidates(rows, title, indexer='', new_title=''):
     `auto`: the conservative `match_trumped_torrent` over the PM's tracker's
     torrents; else the PM's tracker's best candidate, unless a confident match
     elsewhere is strictly better — by score, then by fewer disagreeing fields,
-    because the score saturates and a different group's release reaches 1.0
-    too. The user confirms the expanded group before anything is deleted, and
+    because two releases that each agree on every field they state both score
+    1.0. The user confirms the expanded group before anything is deleted, and
     phase 2 reaches the PM's registration from a cross-seed through shared
     paths anyway. Each candidate carries `pm_tracker`, `exact` and
     `replacement`.
@@ -1390,8 +1398,8 @@ def rank_trump_replacements(releases, new_title, indexer='', old_titles=()):
     **Only an exact name is ever pre-selected, and that is load-bearing.**
     `repack` and `proper` are quality noise to the fuzzy score, so a trump that
     replaces a release with its own REPACK scores the trumped original — still
-    cached on an indexer — exactly as high as the replacement, and the score
-    saturates at 1.0 for most same-title releases anyway. `release` is the exact
+    cached on an indexer — exactly as high as the replacement, and another
+    spelling of the same release scores 1.0 as well. `release` is the exact
     name on the PM's tracker; else the exact name anywhere **only when the PM's
     tracker returned nothing else** — if it lists anything, a near match there
     may be the replacement under its own spelling, and pre-selecting another

@@ -878,7 +878,8 @@ def test_the_episode_anchor_reads_media_index_rows():
 class TestPhaseOnePmTrackerFirst:
     """All three fail on the code before TR20: the list was cut to eight, and
     the equal-score swap to the PM's tracker pre-selected for deletion a REPACK
-    and another group's release. The score saturates, so "equal" was loose."""
+    and another group's release. The score was capped at 1.0 then, so "equal"
+    was loose."""
 
     def test_phase_one_leads_with_the_pm_tracker_whatever_another_scored(self):
         """TR20, the user's rule (2026-09-28): "PMs tracker should always lead".
@@ -916,9 +917,10 @@ class TestPhaseOnePmTrackerFirst:
         assert pick['candidates'][-1]['replacement'] is True
 
     def test_phase_one_never_preselects_another_groups_release_on_the_pm_tracker(self):
-        """TR20. A different group's release of the same film scores 1.0 as well
-        — title, year, resolution and source outweigh the group — so the old
-        equal-score swap moved the seed off the exact name onto it."""
+        """TR20. A different group's release of the same film scored 1.0 as well
+        while the score was capped — title, year, resolution and source
+        outweighed the group — so the old equal-score swap moved the seed off
+        the exact name onto it. It scores below 1.0 now, and must still lose."""
         old = 'Rel.2020.1080p.BluRay.DTS.x264-TiZU'
         rows = [_row('exact', name=old, tracker='sorrel.test'),
                 _row('other', name='Rel.2020.1080p.BluRay.x264-HANDJOB', tracker='arvel.test')]
@@ -927,6 +929,7 @@ class TestPhaseOnePmTrackerFirst:
             body = app.app.test_client().post('/api/workflows/trump/resolve_group', json={
                 'old_titles': [old], 'indexer': 'Arvel (API) (Prowlarr)'}).get_json()
         pick = body['picks'][0]
-        assert {c['hash']: c['match_score'] for c in pick['candidates']} == {'exact': 1.0, 'other': 1.0}
+        scores = {c['hash']: c['match_score'] for c in pick['candidates']}
+        assert scores['exact'] == 1.0 and scores['other'] < 0.8, 'a group that differs shows in the score'
         assert pick['auto'] == app.sources.registration_key(1, 'exact'), \
             "another group's release was pre-selected for deletion"
