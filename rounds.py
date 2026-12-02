@@ -1274,14 +1274,14 @@ TIER_TITLES = {
     'benefactor': [
         'First Crumb', 'Kind Stranger', 'Generous Sort', 'Good Samaritan',
         'Reliable Uploader', 'Community Pillar', 'Local Hero', 'Regional Hero',
-        'Philanthropist', 'Benefactor', 'Great Benefactor', 'Endowment',
+        'Philanthropist', 'Patron of the Arts', 'Great Benefactor', 'Endowment',
         'Trust Fund', 'Foundation', 'Institution', 'National Treasure',
         'Living Legend', 'Folk Hero', 'Mythologized', 'Deified', 'Pantheon',
         'Cosmic Background Upload', 'Ozymandias',
     ],
     'usurer': [
         'Break Even Adjacent', 'Half Decent', 'Even Steven', 'Turning a Profit',
-        'Modest Returns', 'Compound Interest', 'Loan Shark', 'Usurer',
+        'Modest Returns', 'Compound Interest', 'Loan Shark', 'Slumlord',
         'Robber Baron', 'Central Banker', 'Money Printer', 'Rentier',
         'Ratio Landlord', 'Feudal Lord', 'Economic Anomaly', 'Fictional',
     ],
@@ -1294,8 +1294,8 @@ TIER_TITLES = {
     ],
     'custodian': [
         'Barely Alive', 'Rough Shape', 'Stabilizing', 'Recovering', 'Passable',
-        'Fair', 'Decent', 'Respectable', 'Good', 'Very Good', 'Great',
-        'Excellent', 'Pristine', 'Immaculate', 'Flawless', 'Perfect',
+        'Fair', 'Decent', 'Presentable', 'Good', 'Very Good', 'Great',
+        'Excellent', 'Pristine', 'Gleaming', 'Flawless', 'Perfect',
     ],
     'lapidary': [
         'Rough Stone', 'Chipped', 'Shaped', 'Sanded', 'Polished', 'Glossy',
@@ -1306,7 +1306,7 @@ TIER_TITLES = {
     'shoveler': [
         'First Shovelful', 'Second Scoop', 'Warmed Up', 'Blisters',
         'Committed', 'Digger', 'Excavator', 'Earthmover', 'Trench Warfare',
-        'Strip Miner', 'Terraformer', 'The Pile Persists', 'Sisyphus',
+        'Strip Miner', 'Terraformer', 'The Pile Persists', 'Uphill Both Ways',
         'Sisyphus Prime', 'Boulder Enthusiast', 'One With The Pile',
         'The Pile Is You', 'The Pile Was Always You',
     ],
@@ -1322,13 +1322,13 @@ TIER_TITLES = {
         'All Bytes Spoken For',
     ],
     'exterminator': [
-        'First Blood', 'Double Tap', 'Hat Trick', 'Pest Control',
-        'Exterminator', 'Cleanser', 'Purifier', 'Scourge of Orphans',
+        'First Blood', 'Back for Seconds', 'Hat Trick', 'Pest Control',
+        'Fumigator', 'Cleanser', 'Purifier', 'Scourge of Orphans',
         'Grim Reaper', 'They Fear You', 'Legend of the Torrent Dir',
         'Orphan Nemesis', 'Undefeated', 'Still They Come',
     ],
     'clonehunter': [
-        'Spotted a Double', 'Seeing Double', 'Twin Slayer', 'Clone Hunter',
+        'Spotted a Double', 'Seeing Double', 'Twin Slayer', 'Mirror Breaker',
         'Duplicate Bane', 'Copy Killer', 'Redundancy Eliminator',
         'Blade Runner', 'There Can Be Only One', 'Original Only',
         'Uniqueness Enforcer', 'Xerox Nemesis', 'Singular', 'Still Copying',
@@ -1337,7 +1337,7 @@ TIER_TITLES = {
     # better copy turned up and you stood aside. The names lean into it.
     'kingmaker': [
         'Stood Aside', 'Twice Deposed', 'Gracious in Defeat',
-        'Succession Planner', 'Regime Change', 'Kingmaker',
+        'Succession Planner', 'Regime Change', 'Power Behind the Throne',
         'Serial Abdicator', 'Palace Regular', 'Court Official',
         'Master of Ceremonies', 'Keeper of the Crown', 'Dynasty Manager',
         'The Throne Is a Chair', 'Long Live Whoever',
@@ -1367,7 +1367,7 @@ TIER_TITLES = {
     ],
     'diplomat': [
         'One Friend', 'Two Trackers', 'A Small Circle', 'Networked',
-        'Well Connected', 'Diplomat', 'Ambassador', 'Envoy Extraordinary',
+        'Well Connected', 'Emissary', 'Ambassador', 'Envoy Extraordinary',
         'Consul', 'Secretary General', 'Treaty Signatory', 'Trade Federation',
         'Galactic Senate', 'United Nations', 'Interdimensional Delegate',
     ],
@@ -1430,19 +1430,19 @@ TIER_TITLES = {
         'It Does Not Blink', 'It Has Seen Things', 'It Remembers',
     ],
     'clockwork': [
-        'On Schedule', 'Twice on Time', 'Punctual', 'Reliable', 'Metronome',
-        'Clockwork', 'Swiss Movement', 'Atomic Clock', 'Cesium Standard',
+        'On Schedule', 'Twice on Time', 'On the Dot', 'Reliable', 'Metronome',
+        'Railway Timetable', 'Swiss Movement', 'Atomic Clock', 'Cesium Standard',
         'More Punctual Than You', 'Timekeeper', 'Chronometer Absolute',
         'Time Itself', 'Outlasts Timezones',
     ],
     'handson': [
-        'Clicked It Once', 'Impatient', 'Hands On', 'Control Freak',
+        'Clicked It Once', 'Impatient', 'Button Masher', 'Hovering',
         'Trust Issues', 'Manual Override', 'Micromanager',
         'Just Checking Again', 'It Has Not Changed', 'Compulsive Refresher',
         'The Button Is Worn', 'Seek Hobbies',
     ],
     'highwater': [
-        'Featherweight', 'Lightweight', 'Comfortable', 'Roomy', 'A Full Gig',
+        'Flyweight', 'Lightweight', 'Comfortable', 'Roomy', 'A Full Gig',
         'Chunky', 'Two Gigs', 'Heavyweight', 'Four Gigs', 'Concerning',
         'Swap Enjoyer', 'OOM Adjacent',
     ],
@@ -1484,7 +1484,7 @@ TIER_TITLES = {
     ],
     'videophile': [
         'First Pixels', 'Some of It', 'A Proper Screen', 'Worth the Bandwidth',
-        'Discerning', 'Videophile', 'Format Snob', 'Only the Best',
+        'Discerning', 'Pixel Peeper', 'Format Snob', 'Only the Best',
         'Nothing Under 2160', 'Pixel Baron', 'Bitrate Enthusiast',
         'There Is No Higher Format', 'Waiting on 8K',
         'The Panel Cannot Keep Up', 'Beyond Human Vision',
@@ -1498,7 +1498,7 @@ TIER_TITLES = {
     ],
     'atlas': [
         'A Small Favour', 'Holding Steady', 'The Long Shift', 'Bearing Up',
-        'Never Set It Down', 'Atlas', 'Weight of the World',
+        'Never Set It Down', 'Pillar of Strength', 'Weight of the World',
         'Arms Have Gone Numb', 'Forgot It Was There', 'Tectonic Patience',
         'Continental Drift', 'Older Than Most Trackers', 'Measured in Geology',
         'Outlasts the Hardware', 'Still Holding', 'It Holds Itself Now',
@@ -1509,7 +1509,7 @@ TIER_TITLES = {
         # share that rung name, and "Closest to unlocking" happily shows one
         # ladder's current rung beside another's next one — three tiles reading
         # "Half a Year" at once, for three unrelated numbers.
-        'Still Up', 'A Week Old', 'A Month Up', 'Seasoned', 'Six Months Up',
+        'Still Up', 'A Week Old', 'A Month Up', 'Three Months Up', 'Six Months Up',
         'Anniversary', 'Two Years Deep', 'Vintage', 'Five Years Untouched',
         'Older Than the Drive It Sits On', 'A Decade of Uptime',
         'Outlasted the Tracker',
@@ -1530,15 +1530,15 @@ TIER_TITLES = {
     ],
     'firebrigade': [
         'On It', 'Quick Sweep', 'Same Day Service', 'Rapid Response',
-        'Within the Hour', 'Fire Brigade', 'Standing Army', 'Always On Call',
+        'Within the Hour', 'First Responder', 'Standing Army', 'Always On Call',
         'Before You Noticed', 'It Was Handled', 'Preemptive',
         'Nothing Gets Old Here', 'Reflexive', 'It Never Had a Chance',
     ],
     'completionist': [
         'First Prize', 'Getting Started', 'Ten Trinkets', 'Collector',
         'Cabinet Filling', 'Serious Collection', 'Hoarder of Nothing',
-        'Curator of Trivia', 'Museum of Pointlessness', 'Completionist',
-        'Diminishing Returns', 'Why Are You Like This', 'It Never Ends',
+        'Curator of Trivia', 'Museum of Pointlessness', 'Box Ticker',
+        'Diminishing Returns', 'A Cry for Help', 'It Never Ends',
     ],
     'trophyhunter': [
         'First Feat', 'Two Feats', 'Hat Trick', 'Trophy Shelf', 'Cabinet',
@@ -2060,26 +2060,129 @@ def _ladders(det, runs, cross, tracker_stats, best_score, lifetime_up, progress=
 # 2 TB user the whole layer was written for somebody else. Every axis that has
 # a top-end feat (size, files, uploaded, hardlink %, health, trackers, time)
 # must also have rungs a small, new, ordinary library actually clears.
+#
+# The blurbs describe what each group shows on the page, which since the
+# milestones left (FEAT_RUNG, 2026-11-28) is the feats that aren't a rung: the
+# first audit, the first shovelful and every size step are on their ladders
+# now, so First steps is no longer what everyone clears on day one.
 FEAT_GROUPS = [
     ('start',   'First steps',
-     'Cheap and immediate. Everyone clears these.'),
+     'Early, and mostly by accident.'),
     ('clean',   'A clean library',
      'The zero states, and the score that follows them.'),
     ('grind',   'The grind',
-     'Zombies killed, pile shovelled, thrones surrendered. Cumulative and permanent.'),
+     'Zombies killed, zombies returned, thrones surrendered. Cumulative and permanent.'),
     ('scale',   'Scale',
-     'How much there is. Not strictly an achievement. Counted anyway.'),
+     'How little, or how good. Not strictly an achievement. Counted anyway.'),
     ('give',    'Giving back',
      'Bytes out, ratio earned, and how many trackers you answer to.'),
     ('machine', 'The machine',
      'What auditorr did while you were elsewhere.'),
     ('time',    'Time served',
-     'Awarded for not turning it off.'),
+     'Things that were here before auditorr was.'),
     ('absurd',  'None of this means anything',
      'It never did. Here they are anyway.'),
 ]
 
 _FEAT_GROUP_ORDER = {gid: i for i, (gid, _, _) in enumerate(FEAT_GROUPS)}
+
+# Feats that are a ladder rung said again: the same input, the same comparison,
+# the same threshold (2026-11-28). Seventy-four of the 109 were, so one event
+# paid twice and the record listed it twice ("A Quiet Week" over "A Solid
+# Week"), and the feats grid, opened, was mostly the shelf again. Each of these
+# is a **milestone** on its rung now: shown beside the rung in the ladder's
+# detail, folded into the rung's row in the record, and left out of the feats
+# grid. It's presentation only. The feat keeps its id, its latch, its history
+# entry and its points, so nobody's total or rank moves.
+#
+# feat id -> (ladder id, the rung's threshold). `test_rounds.py` holds each
+# pair to one answer: the threshold is a real rung, and the feat is earned on
+# exactly the inputs that earn it. A feat added here whose condition differs
+# from its rung's (a strict `>`, another input, `runs` where the ladder reads
+# `ok_runs`) fails it, which is why `memory_hog`, `first_kill` and `double_tap`
+# are not here.
+FEAT_RUNG = {
+    'first_contact':          ('auditor', 1),
+    'ten_audits':             ('auditor', 10),
+    'boring':                 ('auditor', 50),
+    'century':                ('auditor', 100),
+    'watched':                ('nightwatch', 1),
+    'punctual':               ('clockwork', 1),
+    'control_freak':          ('handson', 100),
+    'first_shovel':           ('shoveler', 1),
+    'ten_shovels':            ('shoveler', 10),
+    'hundred_shovels':        ('shoveler', 100),
+    'mountain':               ('shoveler', 1000),
+    'sisyphus':               ('shoveler', 10000),
+    'first_backfill':         ('matchmaker', 1),
+    'ten_backfills':          ('matchmaker', 10),
+    'hundred_backfills':      ('matchmaker', 100),
+    'thousand_backfills':     ('matchmaker', 1000),
+    'trump_first':            ('kingmaker', 1),
+    'trump_five':             ('kingmaker', 5),
+    'health_half':            ('custodian', 50),
+    'health_good':            ('custodian', 75),
+    'health_great':           ('custodian', 90),
+    'perfect':                ('custodian', 100),
+    'half_linked':            ('lapidary', 50),
+    'mostly_linked':          ('lapidary', 90),
+    'hardlink_purist':        ('lapidary', 99),
+    'spotless_ten':           ('conservator', 10 * TB),
+    'spotless_fifty':         ('conservator', 50 * TB),
+    'spotless_hundred':       ('conservator', 100 * TB),
+    'hundred_gb':             ('hoard', 100 * GB),
+    'terabyte':               ('hoard', 1 * TB),
+    'five_tb':                ('hoard', 5 * TB),
+    'ten_tb':                 ('hoard', 10 * TB),
+    'fifty_tb':               ('hoard', 50 * TB),
+    'petabyte':               ('hoard', 100 * TB),
+    'quarter_pb':             ('hoard', 250 * TB),
+    'half_pb':                ('hoard', 500 * TB),
+    'full_pb':                ('hoard', 1 * PB),
+    'two_pb':                 ('hoard', 2 * PB),
+    'hundred_titles':         ('librarian', 100),
+    'thousand_titles':        ('librarian', 1000),
+    'ten_thousand_titles':    ('librarian', 10000),
+    'thousand_files':         ('archivist', 1000),
+    'ten_thousand_files':     ('archivist', 10000),
+    'hundred_thousand_files': ('archivist', 100000),
+    'million_files':          ('archivist', 1000000),
+    'ten_million_files':      ('archivist', 10000000),
+    'gave_back':              ('benefactor', 1 * GB),
+    'gave_10':                ('benefactor', 10 * GB),
+    'gave_100':               ('benefactor', 100 * GB),
+    'gave_tb':                ('benefactor', 1 * TB),
+    'gave_10tb':              ('benefactor', 10 * TB),
+    'gave_100tb':             ('benefactor', 100 * TB),
+    'in_the_black':           ('usurer', 1),
+    'free_estate':            ('alchemist', 1.5),
+    'twice_over':             ('alchemist', 2.0),
+    'small_circle':           ('diplomat', 3),
+    'well_connected':         ('diplomat', 5),
+    'cosmopolitan':           ('diplomat', 10),
+    'first_week':             ('chronicler', 7),
+    'first_month':            ('chronicler', 30),
+    'first_quarter':          ('chronicler', 90),
+    'veteran':                ('chronicler', 365),
+    'ancient':                ('chronicler', 1825),
+    'flawless_week':          ('steady', 7),
+    'flawless_month':         ('steady', 30),
+    'week_incident':          ('unblemished', 7),
+    'month_incident':         ('unblemished', 30),
+    'year_incident':          ('unblemished', 365),
+    'anniversary':            ('oldfaithful', 365),
+    'ten_tiers':              ('completionist', 10),
+    'fifty_tiers':            ('completionist', 50),
+    'overachiever':           ('completionist', 100),
+    'why':                    ('completionist', 250),
+    'the_end':                ('completionist', 400),
+}
+
+# Kept off the page until earned, as Steam, Xbox and PlayStation all do with a
+# few of theirs; the group's header says how many are left (2026-11-28). Only
+# the absurd ones: a feat that tells you what to do is a feat you can plan for,
+# and these three are funnier found than read.
+HIDDEN_FEATS = frozenset({'trump_entourage', 'inverted', 'empty_handed'})
 
 
 def _feats(det, runs, cross, best_score, progress=None, ladders=None,
@@ -2349,7 +2452,10 @@ def _feats(det, runs, cross, best_score, progress=None, ladders=None,
         ('give', 'twice_over', 'Twice the Bytes',
          'Get your cross-seed multiplier to 2×. Every byte works two jobs.',
          multiplier >= 2.0, 300),
-        ('give', 'lopsided', 'One Tracker To Rule Them All',
+        # In the absurd group since the milestones left (2026-11-28): every
+        # other Giving back feat is a rung of Benefactor, Usurer, Alchemist or
+        # Diplomat, and a group of one reads as a mistake.
+        ('absurd', 'lopsided', 'One Tracker To Rule Them All',
          'Seed on exactly one tracker. Loyal, or trapped.',
          n_trackers == 1, 75),
         ('give', 'small_circle', 'A Small Circle', 'Seed on three or more distinct trackers.',
@@ -2441,15 +2547,48 @@ def _feats(det, runs, cross, best_score, progress=None, ladders=None,
         ('absurd', 'the_end', 'There Is No End', 'Unlock 400 prize tiers. There is still no end.',
          tiers_so_far >= 400, 2000),
     ]
+    # How far a locked feat has to go, where it counts something (2026-11-28).
+    # Steam, Xbox and PS5 all put a bar on a locked achievement that counts;
+    # here a ladder showed one and a feat only its sentence, so "Rack up fifteen
+    # kills" never said you had seven. Only the feats that are not a rung's
+    # milestone (FEAT_RUNG): those already have the ladder's bar. A feat that is
+    # simply done or not (Night Owl), or whose condition is two at once
+    # (Overqualified), has none. Every value here is one `_feats` reads anyway.
+    hl_uhd = (uhd_bytes / total_media * 100) if total_media > 0 else 0
+    progress_of = {
+        'double_tap':     (max(int(p.get('orphan_kills') or 0), int(p.get('dupe_kills') or 0)), 2, _fmt_plain),
+        'five_kills':     (kills, 5, _fmt_plain),
+        'fifteen_kills':  (kills, 15, _fmt_plain),
+        'unkillable':     (kills, 50, _fmt_plain),
+        'groundhog':      (int(p.get('orphan_breaks') or 0) + int(p.get('dupe_breaks') or 0), 5, _fmt_plain),
+        'trump_many':     (trumps, 25, _fmt_plain),
+        'trump_entourage': (int(p.get('trump_max_group') or 0), 4, _fmt_plain),
+        'backfill_pack':  (int(p.get('backfill_max') or 0), 10, _fmt_plain),
+        'marathon_scan':  (longest_scan, 7200, _fmt_hours),
+        'workhorse':      (auto_runs, 100, _fmt_plain),
+        'memory_hog':     (peak_rss, 4096, _fmt_mb),
+        'all_4k':         (hl_uhd, 90, _fmt_pct),
+    }
     # Latched: a feat earned once is earned forever. Most of these read current
     # state, so without this a zombie rising would quietly claw back the points
     # its own kill awarded.
     latched = set(p.get('feats_earned') or [])
-    return [
-        {'id': fid, 'label': label, 'desc': desc, 'group': group,
-         'earned': bool(earned) or fid in latched, 'points': pts}
-        for group, fid, label, desc, earned, pts in defs
-    ]
+    out = []
+    for group, fid, label, desc, earned, pts in defs:
+        feat = {'id': fid, 'label': label, 'desc': desc, 'group': group,
+                'earned': bool(earned) or fid in latched, 'points': pts}
+        if fid in HIDDEN_FEATS:
+            feat['hidden'] = True
+        if fid in progress_of:
+            value, target, fmt = progress_of[fid]
+            value = max(0.0, float(value or 0))
+            feat['progress'] = {
+                'value': value, 'target': target,
+                'value_label': fmt(value), 'target_label': fmt(target),
+                'pct': round(min(100.0, value / target * 100), 1),
+            }
+        out.append(feat)
+    return out
 
 
 def _timeline(progress):
@@ -2567,6 +2706,23 @@ def build_state(cfg, results, runs, lifetime_uploaded=0, progress=None):
     tiers_total  = sum(l['tiers_total'] for l in ladders) + len(feats)
 
     by_id = {l['id']: l for l in ladders}
+
+    # Milestones: a feat that is a rung said again rides that rung (FEAT_RUNG).
+    # The feat stays in `feats` — Trophy Hunter counts it, the record names it,
+    # its points are in the total above — and gains `rung`; the rung gains
+    # `milestone`, carrying the feat's own `earned`, since a latch can hold one
+    # and not the other (a peak from before the feat existed). After every
+    # total is taken, so nothing here can change one.
+    feat_by_id = {f['id']: f for f in feats}
+    for fid, (lid, at) in FEAT_RUNG.items():
+        f, l = feat_by_id.get(fid), by_id.get(lid)
+        tier = l and next((t for t in l['tiers'] if t['at'] == at), None)
+        if not f or not tier:
+            log.warning("Rounds: milestone %s has no rung %s at %s", fid, lid, at)
+            continue
+        f['rung'] = {'ladder': lid, 'n': tier['n']}
+        tier['milestone'] = {'id': fid, 'label': f['label'], 'desc': f['desc'],
+                             'points': f['points'], 'earned': f['earned']}
     for r in rows:
         r['summary'] = _summary(r)
         r['stat']    = _stat(r)
@@ -2627,12 +2783,20 @@ def build_state(cfg, results, runs, lifetime_uploaded=0, progress=None):
             for gid, label, blurb in LADDER_GROUPS
         ],
         'feats': feats,
-        'feat_groups': [
+        # Counted over the feats the grid shows: a milestone is shown on its
+        # rung, so a group's x/y must not count it (Scale would read 6/20 over
+        # two cards). A hidden feat is counted, as Steam counts its own ("57
+        # hidden achievements remaining"), and `hidden` says how many of the
+        # group's are still out of sight. A group left with nothing (Giving
+        # back, every feat of which is a rung) isn't listed.
+        'feat_groups': [g for g in (
             {'id': gid, 'label': label, 'blurb': blurb,
-             'earned': sum(1 for f in feats if f['group'] == gid and f['earned']),
-             'total':  sum(1 for f in feats if f['group'] == gid)}
+             'earned': sum(1 for f in shown if f['earned']),
+             'total':  len(shown),
+             'hidden': sum(1 for f in shown if f.get('hidden') and not f['earned'])}
             for gid, label, blurb in FEAT_GROUPS
-        ],
+            for shown in ([f for f in feats if f['group'] == gid and 'rung' not in f],)
+        ) if g['total']],
         'prizes': {'earned': tiers_earned, 'total': tiers_total},
         # What you earned and when, newest first. The shelf answers "what do I
         # have"; nothing answered "what did I do, and when did it happen".

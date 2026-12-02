@@ -1,6 +1,11 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { api } from '../api'
-import { LoadingRow, WorkflowError, useAuditComplete, Button, Disclosure, Dot, CloseButton, PICK_LIST_MAX } from './workflows/shared'
+import { LoadingRow, WorkflowError, useAuditComplete, Button, Disclosure, Dot, CloseButton, IconButton, PICK_LIST_MAX } from './workflows/shared'
+import {
+  PIN_MAX, RECENT_N, recordEntries, readSeen, writeSeen, newSince, sinceSummary,
+  earnedDates, dateFor, pinKey, readPins, writePins, togglePin, pinnableLadder, pinnableFeat,
+  closestRows, shownFeat,
+} from './roundsRules'
 
 // Rounds — "this is your prioritized (and rewarded) workflows page."
 //
@@ -24,10 +29,19 @@ import { LoadingRow, WorkflowError, useAuditComplete, Button, Disclosure, Dot, C
 // it is the one that moved.
 //
 // Layout, top to bottom:
+//   0. The header      — the rank, and since-your-last-visit under the title.
 //   1. Baseline        — Cleanup + Dedupe. Collapses to one line once clear.
 //   2. Ongoing         — Triage, then Backfill.
 //   3. On demand       — Trumped.
-//   4. Useless prizes  — the trophy shelf, at the foot of the page.
+//   4. Useless prizes  — Closest to unlocking and Recently earned first, then
+//                        the trophy shelf and the feats.
+//   5. The record      — every dated rung and feat.
+//
+// The prize card opens on what's close and what's new (2026-11-28). Steam,
+// Xbox and PlayStation all lead with those, and here both sat under 42
+// medallions, about 2,100px down. The rules this page follows for the record,
+// pins and the since-your-last-visit marker are `roundsRules.js`, which has no
+// React and is tested under node (`backend_tests/test_rounds_rules.py`).
 //
 // The shelf used to lead, on the theory that opening with a wall of chores was
 // unwelcoming. In use it just buried the thing the page is named after: the
@@ -129,6 +143,38 @@ function Icon({ name, size = 20, style }) {
   )
 }
 
+// The pin is filled once pinned, so the state is a shape and not only a colour
+// (the accent). It carries its own colour because IconButton's pressed state
+// has none, and giving it one would turn the changes panel's collapse orange.
+function PinIcon({ filled }) {
+  return (
+    <svg width="12" height="12" viewBox="0 0 24 24" fill={filled ? 'currentColor' : 'none'}
+      stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"
+      style={{ color: filled ? 'var(--accent)' : undefined }}>
+      <line x1="12" y1="17" x2="12" y2="22" />
+      <path d="M5 17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1v4.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24Z" />
+    </svg>
+  )
+}
+
+function PinButton({ pinned, onClick }) {
+  return (
+    <IconButton size="sm" pressed={pinned} onClick={onClick}
+      title={pinned ? 'Unpin' : 'Pin to the top of Closest to unlocking'}>
+      <PinIcon filled={pinned} />
+    </IconButton>
+  )
+}
+
+function fmtDay(iso) {
+  const d = new Date(iso)
+  if (isNaN(d)) return String(iso || '').slice(0, 10)
+  return d.toLocaleDateString(undefined, { day: '2-digit', month: 'short', year: 'numeric' })
+}
+
+// An earned item's date, or "before …" for what the record's marker covers.
+const whenLabel = when => (when.at ? fmtDay(when.at) : `before ${fmtDay(when.before)}`)
+
 function Track({ pct, color = 'var(--accent)', height = 4 }) {
   return (
     <div style={{ height, background: 'var(--surface3)', borderRadius: 'var(--r-pill)', overflow: 'hidden' }}>
@@ -174,7 +220,7 @@ function useCountUp(target, ms = 900) {
 // label, "Closest to unlocking" and the rank name are sub-headings at 13/600,
 // and a tile, rung, feat, record or checklist name is an item title at 13/500.
 // They were 12px at 700 and 600, two styles found on no other page.
-function GroupHeader({ label, count, total, blurb }) {
+function GroupHeader({ label, count, total, blurb, hidden }) {
   return (
     <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, flexWrap: 'wrap' }}>
       <span style={{ fontSize: 'var(--font-md)', fontWeight: 600, color: 'var(--text)' }}>{label}</span>
@@ -182,6 +228,12 @@ function GroupHeader({ label, count, total, blurb }) {
         fontFamily: 'var(--mono)', fontSize: 'var(--font-sm)',
         color: count === total ? 'var(--green)' : 'var(--text-dim)',
       }}>{count}/{total}</span>
+      {/* Steam's "57 hidden achievements remaining": counted, never shown. */}
+      {hidden > 0 && (
+        <span style={{ fontFamily: 'var(--mono)', fontSize: 'var(--font-sm)', color: 'var(--text-dim)' }}>
+          · {hidden} hidden
+        </span>
+      )}
       {blurb && <span style={{ fontSize: 'var(--font-sm)', color: 'var(--text-dim)' }}>{blurb}</span>}
       <span style={{ flex: 1, height: 1, background: 'var(--border)', minWidth: 12 }} />
     </div>
@@ -241,12 +293,18 @@ function Medallion({ l, selected, onSelect }) {
       </div>
       {/* The band title is the joke, so it leads; the ladder name stays below,
           small and dim, so you can still tell which ladder you are looking at.
-          It's a name, so Geist; the figure under it is mono. */}
+          It's a name, so Geist; the figure under it is mono.
+
+          The name and the value wrap rather than being cut (2026-11-28): at
+          the page's fixed 1180px column seven rung names and three values
+          ended in "…" on every desktop (*No Dust Exists H…*), and a cut name
+          is a punchline with its last word missing. A row of tiles grows to
+          its tallest, which costs a line, never the joke. */}
       <div style={{ textAlign: 'center', minWidth: 0, width: '100%' }}>
-        <div title={l.tier_label || `${l.name} — not started`} style={{
+        <div style={{
           fontSize: 'var(--font-md)', fontWeight: 500, lineHeight: 1.25,
           color: earned ? 'var(--text)' : 'var(--text-faint)',
-          overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+          overflowWrap: 'break-word', textWrap: 'balance',
         }}>
           {l.tier_label || '—'}
         </div>
@@ -262,7 +320,7 @@ function Medallion({ l, selected, onSelect }) {
             reads n/n. */}
         <div style={{
           fontFamily: 'var(--mono)', fontSize: 'var(--font-sm)', color: 'var(--text-dim)', marginTop: 2,
-          overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+          overflowWrap: 'break-word', textWrap: 'balance',
         }}>
           {l.value_label}
           {l.measures && <span style={{ color: 'var(--text-dim)' }}> {l.measures}</span>}
@@ -277,9 +335,20 @@ function Medallion({ l, selected, onSelect }) {
 // The names are the fun part but they are opaque on their own: "Geological
 // Layer" is only funny once you can see it means 25 TB of torrent directory.
 // This is where a title gets its threshold, its points, and its position.
-function LadderDetail({ l, onClose }) {
+//
+// Each earned rung says when it landed, read off the record (2026-11-28): the
+// shelf knew whether, the record when, and nothing put the two together. A
+// rung a feat repeats carries that feat as its milestone, with the feat's
+// points; the feat is no longer a card of its own (FEAT_RUNG in rounds.py).
+function LadderDetail({ l, onClose, dates, pinned, pinsFull, onPin }) {
+  const ref = useRef(null)
+  // Opened from Closest to unlocking or Recently earned, the panel lands under
+  // its shelf, which can be a screen away. `nearest` scrolls only that far.
+  useEffect(() => {
+    if (ref.current && ref.current.scrollIntoView) ref.current.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+  }, [l.id])
   return (
-    <div style={{
+    <div ref={ref} style={{
       background: 'var(--surface2)', border: '1px solid var(--border2)',
       borderRadius: 'var(--rl)', padding: '14px 16px',
       display: 'flex', flexDirection: 'column', gap: 12,
@@ -302,19 +371,32 @@ function LadderDetail({ l, onClose }) {
             {l.blurb}
           </p>
         </div>
+        {/* A maxed ladder has nothing left to track. Full, the button says so
+            in its label rather than only in a hover. */}
+        {pinnableLadder(l) && (
+          <Button size="sm" pressed={pinned} disabled={!pinned && pinsFull} onClick={onPin}
+            title={pinned ? 'Take it off Closest to unlocking'
+              : pinsFull ? `${PIN_MAX} is the most you can pin. Unpin one first.`
+                : 'Keep it at the top of Closest to unlocking'}>
+            {pinned ? 'Unpin' : pinsFull ? `${PIN_MAX} pinned` : 'Pin'}
+          </Button>
+        )}
         <CloseButton onClick={onClose} />
       </div>
 
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(216px, 1fr))', gap: 4 }}>
         {l.tiers.map(t => {
           const isNext = !t.earned && t.n === l.next_n
+          const when = dateFor(dates, 'rung', `${l.id}:${t.n}`, t.earned)
+          const ms = t.milestone
           return (
             <div key={t.n} style={{
-              display: 'flex', alignItems: 'center', gap: 8, padding: '5px 8px',
+              display: 'flex', flexDirection: 'column', gap: 2, padding: '5px 8px',
               borderRadius: 'var(--r-sm)',
               background: isNext ? 'var(--surface)' : 'transparent',
               border: `1px solid ${isNext ? 'var(--accent)' : 'transparent'}`,
             }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <span style={{
                 fontFamily: 'var(--mono)', fontSize: 'var(--font-sm)', color: 'var(--text-dim)',
                 minWidth: 16, textAlign: 'right', flexShrink: 0,
@@ -335,6 +417,30 @@ function LadderDetail({ l, onClose }) {
                 fontFamily: 'var(--mono)', fontSize: 'var(--font-sm)', flexShrink: 0,
                 color: t.earned ? 'var(--text-dim)' : 'var(--text-dim)',
               }}>{t.at_label}</span>
+            </div>
+            {/* Indented to the rung's name: the number's 16px, the dot's 5px
+                and the two 8px gaps. The date is a figure, so mono; the
+                milestone is a word and a name, so Geist, with its points mono. */}
+            {/* Two flex items: where they don't fit on one line the milestone
+                drops below the date rather than breaking its name across them,
+                and only a name longer than the cell wraps on its own line. */}
+            {(when || ms) && (
+              <div style={{
+                paddingLeft: 37, fontSize: 'var(--font-sm)', color: 'var(--text-dim)', lineHeight: 1.4,
+                display: 'flex', flexWrap: 'wrap', columnGap: 10,
+              }}>
+                {when && <span style={{ fontFamily: 'var(--mono)', whiteSpace: 'nowrap' }}>{whenLabel(when)}</span>}
+                {ms && (
+                  <span title={ms.desc}>
+                    Milestone{ms.label !== t.label ? ` · ${ms.label}` : ''}{' '}
+                    <span style={{ fontFamily: 'var(--mono)' }}>+{ms.points}</span>
+                    {/* A latch can hold the rung and not the feat (a peak from
+                        before the feat existed); say so in words. */}
+                    {t.earned && !ms.earned ? ' · not yet' : ''}
+                  </span>
+                )}
+              </div>
+            )}
             </div>
           )
         })}
@@ -374,24 +480,131 @@ function RankReadout({ rank }) {
   )
 }
 
-// ── Useless prizes — the shelf, at the foot of the page ──────────────────────
-function Prizes({ data }) {
+// ── Useless prizes — what's close and what's new, then the shelf ─────────────
+//
+// One row of "Closest to unlocking" or "Recently earned". Both lists read the
+// same way: icon, the name, where it sits, then the figure. A row that opens a
+// ladder is a button; the pin beside it is its own control, never inside it.
+function PrizeRow({ icon, accent, label, sub, track, readout, tag, onOpen, pin }) {
+  const Tag = onOpen ? 'button' : 'div'
+  return (
+    <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+      <Tag
+        {...(onOpen ? { type: 'button', onClick: onOpen } : null)}
+        style={{
+          display: 'flex', alignItems: 'center', gap: 10, flex: 1, minWidth: 0,
+          background: 'none', border: 'none', padding: '3px 0', font: 'inherit', textAlign: 'left',
+          cursor: onOpen ? 'pointer' : 'default',
+        }}
+      >
+        <span style={{ color: accent ? 'var(--accent)' : 'var(--text-faint)', display: 'flex', flexShrink: 0 }}>
+          <Icon name={icon} size={14} />
+        </span>
+        <span style={{ flex: track === undefined ? 1 : '0 1 220px', minWidth: 120, display: 'flex', flexDirection: 'column', gap: 1 }}>
+          <span style={{
+            fontSize: 'var(--font-md)', color: 'var(--text)', fontWeight: 500,
+            overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+          }}>
+            {label}
+            {/* A word, so Geist, in the accent: the one new thing on the row. */}
+            {tag && <span style={{ fontSize: 'var(--font-sm)', fontWeight: 500, color: 'var(--accent)', marginLeft: 7 }}>{tag}</span>}
+          </span>
+          <span title={typeof sub === 'string' ? sub : undefined} style={{
+            fontSize: 'var(--font-sm)', color: 'var(--text-dim)',
+            overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+          }}>{sub}</span>
+        </span>
+        {track !== undefined && (
+          <span style={{ flex: 1, minWidth: 40 }}>{track != null && <Track pct={track} height={3} />}</span>
+        )}
+        <span style={{
+          fontFamily: 'var(--mono)', fontSize: 'var(--font-sm)', color: 'var(--text-dim)',
+          flexShrink: 0, textAlign: 'right', minWidth: track === undefined ? 0 : 110,
+        }}>{readout}</span>
+      </Tag>
+      {pin}
+    </div>
+  )
+}
+
+// Where a record entry sits, said once: its ladder and rung, the milestone it
+// carried, or that it's a feat.
+function entryWhere(e) {
+  if (e.kind === 'feat') {
+    return e.rung
+      ? <>milestone · {e.rung.name}<span style={{ fontFamily: 'var(--mono)' }}> rung {e.rung.n}{e.rung.of ? ` of ${e.rung.of}` : ''}</span></>
+      : 'feat'
+  }
+  if (!e.ladder) return <span style={{ fontFamily: 'var(--mono)' }}>rung {e.n}</span>
+  return (
+    <>
+      {e.ladder}<span style={{ fontFamily: 'var(--mono)' }}> · rung {e.n} of {e.of}</span>
+      {e.milestone && !e.milestone.same ? ` · and ${e.milestone.label}` : ''}
+    </>
+  )
+}
+
+function FeatCard({ f, when, pinned, canPin, onPin }) {
+  // Steam, Xbox and PS5 all put a bar on a locked achievement that counts.
+  const p = !f.earned && f.progress
+  return (
+    <div style={{
+      background: f.earned ? 'var(--surface2)' : 'transparent',
+      border: f.earned ? '1px solid var(--border)' : '1px dashed var(--border2)',
+      borderRadius: 'var(--r)', padding: '9px 12px',
+      display: 'flex', flexDirection: 'column', gap: 3,
+    }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+        {f.earned && <Dot color="var(--green)" size={6} />}
+        <span style={{ fontSize: 'var(--font-md)', fontWeight: 500, color: f.earned ? 'var(--text)' : 'var(--text-dim)' }}>{f.label}</span>
+        <span style={{ flex: 1 }} />
+        <span style={{ fontFamily: 'var(--mono)', fontSize: 'var(--font-sm)', color: 'var(--text-dim)' }}>+{f.points}</span>
+        {canPin && <PinButton pinned={pinned} onClick={onPin} />}
+      </div>
+      <span style={{ fontSize: 'var(--font-sm)', color: 'var(--text-dim)', lineHeight: 1.45 }}>{f.desc}</span>
+      {p && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 3 }}>
+          <span style={{ flex: 1 }}><Track pct={p.pct} height={3} /></span>
+          <span style={{ fontFamily: 'var(--mono)', fontSize: 'var(--font-sm)', color: 'var(--text-dim)' }}>
+            {p.value_label} / {p.target_label}
+          </span>
+        </div>
+      )}
+      {/* "Earned" is a label beside a figure, so it's Geist and the date mono. */}
+      {when && (
+        <span style={{ fontSize: 'var(--font-sm)', color: 'var(--text-dim)', marginTop: 1 }}>
+          Earned <span style={{ fontFamily: 'var(--mono)' }}>{whenLabel(when)}</span>
+        </span>
+      )}
+    </div>
+  )
+}
+
+function Prizes({ data, entries, freshKeys, dates, pins, onPin }) {
   const [showAll, setShowAll] = useState(false)
   const [openLadder, setOpenLadder] = useState(null)
   const { ladders, ladder_groups, feats, feat_groups, prizes } = data
 
-  // Three nearest unlocks — the "you are almost there" nudge.
-  const closest = ladders.filter(l => !l.maxed).sort((a, b) => b.pct - a.pct).slice(0, 3)
+  const pinsFull = pins.length >= PIN_MAX
+  const isPinned = key => pins.includes(key)
+  // Pinned first (PlayStation's pin, Xbox's tracker), then the ladders nearest
+  // their next rung. The "you are almost there" nudge.
+  const closest = closestRows(ladders, feats, pins)
+  const recent = entries.filter(e => e.kind !== 'prior').slice(0, RECENT_N)
   const selected = ladders.find(l => l.id === openLadder) || null
+  const toggleLadder = id => setOpenLadder(o => (o === id ? null : id))
 
   // Both halves ship grouped by the server; each falls back to one unnamed
   // bucket so an older payload still renders rather than dropping the section.
   const shelves = (ladder_groups && ladder_groups.length)
     ? ladder_groups
     : [{ id: null, label: 'Prizes', blurb: '', earned: prizes.earned, total: prizes.total }]
+  // The feats grid: no milestones (they're on their rungs) and no hidden feat
+  // until it's earned. The server counts its groups the same way.
+  const shown = feats.filter(shownFeat)
   const groups = (feat_groups && feat_groups.length)
     ? feat_groups
-    : [{ id: null, label: 'Feats', blurb: '', earned: feats.filter(f => f.earned).length, total: feats.length }]
+    : [{ id: null, label: 'Feats', blurb: '', earned: shown.filter(f => f.earned).length, total: shown.length }]
 
   return (
     <div style={{
@@ -413,6 +626,47 @@ function Prizes({ data }) {
         </span>
       </div>
 
+      {/* What's close and what's new, side by side where there's room and
+          stacked where there isn't, ahead of the shelf (2026-11-28). Naming the
+          ladder and the rung number is the point: "Pack Rat" alone is a
+          punchline with no setup — "Hoarder, rung 9 of 21" says what you are
+          climbing and how far up it sits. */}
+      {(closest.length > 0 || recent.length > 0) && (
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(360px, 100%), 1fr))', gap: '14px 32px' }}>
+          {closest.length > 0 && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 }}>
+              <span style={{ fontSize: 'var(--font-md)', fontWeight: 600, color: 'var(--text-dim)' }}>Closest to unlocking</span>
+              {closest.map(r => (
+                <PrizeRow key={r.key} icon={r.icon} accent={r.pinned}
+                  label={r.label}
+                  sub={r.kind === 'ladder'
+                    ? <>{r.ladder}<span style={{ fontFamily: 'var(--mono)' }}> · rung {r.n} of {r.of}</span></>
+                    : `feat · ${r.desc}`}
+                  track={r.pct} readout={r.readout}
+                  onOpen={r.kind === 'ladder' ? () => toggleLadder(r.id) : () => setShowAll(true)}
+                  pin={(r.pinned || !pinsFull) && <PinButton pinned={r.pinned} onClick={() => onPin(r.key)} />}
+                />
+              ))}
+            </div>
+          )}
+          {recent.length > 0 && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 }}>
+              <span style={{ fontSize: 'var(--font-md)', fontWeight: 600, color: 'var(--text-dim)' }}>Recently earned</span>
+              {recent.map(e => {
+                const ladderId = e.kind === 'rung' ? e.id : e.rung && e.rung.ladder
+                return (
+                  <PrizeRow key={e.key} icon={e.icon} label={e.label} sub={entryWhere(e)}
+                    tag={freshKeys.has(e.key) ? 'new' : null}
+                    readout={fmtDay(e.at)}
+                    onOpen={ladderId ? () => toggleLadder(ladderId) : null}
+                  />
+                )
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* The shelf, themed. Thirty undifferentiated medallions is a wall; four
           named shelves plus a meta one say what each region is about before you
           read a single tile. The detail panel opens under the shelf you clicked
@@ -432,48 +686,18 @@ function Prizes({ data }) {
                   <Medallion key={l.id} l={l} selected={l.id === openLadder} onSelect={setOpenLadder} />
                 ))}
               </div>
-              {showDetail && <LadderDetail l={selected} onClose={() => setOpenLadder(null)} />}
+              {showDetail && (
+                <LadderDetail l={selected} onClose={() => setOpenLadder(null)} dates={dates}
+                  pinned={isPinned(pinKey('ladder', selected.id))} pinsFull={pinsFull}
+                  onPin={() => onPin(pinKey('ladder', selected.id))} />
+              )}
             </div>
           )
         })}
       </div>
 
-      {/* Almost there. Naming the ladder and the rung number is the whole point:
-          "Pack Rat" alone is a punchline with no setup — "Hoarder, rung 9 of 21"
-          says what you are climbing and how far up it sits. */}
-      {closest.length > 0 && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-          <span style={{ fontSize: 'var(--font-md)', fontWeight: 600, color: 'var(--text-dim)' }}>Closest to unlocking</span>
-          {closest.map(l => (
-            <button
-              key={l.id}
-              onClick={() => setOpenLadder(openLadder === l.id ? null : l.id)}
-              style={{
-                display: 'flex', alignItems: 'center', gap: 10, width: '100%',
-                background: 'none', border: 'none', padding: '3px 0', cursor: 'pointer',
-                font: 'inherit', textAlign: 'left',
-              }}
-            >
-              <span style={{ color: 'var(--text-faint)', display: 'flex', flexShrink: 0 }}>
-                <Icon name={l.id} size={14} />
-              </span>
-              <span style={{ minWidth: 180, display: 'flex', flexDirection: 'column', gap: 1 }}>
-                <span style={{ fontSize: 'var(--font-md)', color: 'var(--text)', fontWeight: 500 }}>{l.next_label}</span>
-                <span style={{ fontSize: 'var(--font-sm)', color: 'var(--text-dim)' }}>
-                  {l.name}<span style={{ fontFamily: 'var(--mono)' }}> · rung {l.next_n} of {l.tiers_total}</span>
-                </span>
-              </span>
-              <span style={{ flex: 1, minWidth: 60 }}><Track pct={l.pct} height={3} /></span>
-              <span style={{ fontFamily: 'var(--mono)', fontSize: 'var(--font-sm)', color: 'var(--text-dim)', minWidth: 110, textAlign: 'right' }}>
-                {l.value_label} / {l.next_at_label}
-              </span>
-            </button>
-          ))}
-        </div>
-      )}
-
       <Disclosure open={showAll} onClick={() => setShowAll(s => !s)}>
-        {showAll ? 'Hide feats' : `Show all ${feats.length} feats`}
+        {showAll ? 'Hide feats' : `Show all ${shown.length} feats`}
       </Disclosure>
 
       {/* Grouped, in ascending difficulty within each group. Eighty unsorted
@@ -482,29 +706,24 @@ function Prizes({ data }) {
       {showAll && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
           {groups.map(g => {
-            const items = feats.filter(f => (f.group || null) === g.id)
-            if (!items.length) return null
+            const items = shown.filter(f => (f.group || null) === g.id)
+            if (!items.length && !g.hidden) return null
             return (
               <div key={g.id || 'all'} style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                <GroupHeader label={g.label} count={g.earned} total={g.total} blurb={g.blurb} />
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))', gap: 8 }}>
-                  {items.map(f => (
-                    <div key={f.id} style={{
-                      background: f.earned ? 'var(--surface2)' : 'transparent',
-                      border: f.earned ? '1px solid var(--border)' : '1px dashed var(--border2)',
-                      borderRadius: 'var(--r)', padding: '9px 12px',
-                      display: 'flex', flexDirection: 'column', gap: 3,
-                    }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
-                        {f.earned && <Dot color="var(--green)" size={6} />}
-                        <span style={{ fontSize: 'var(--font-md)', fontWeight: 500, color: f.earned ? 'var(--text)' : 'var(--text-dim)' }}>{f.label}</span>
-                        <span style={{ flex: 1 }} />
-                        <span style={{ fontFamily: 'var(--mono)', fontSize: 'var(--font-sm)', color: 'var(--text-dim)' }}>+{f.points}</span>
-                      </div>
-                      <span style={{ fontSize: 'var(--font-sm)', color: 'var(--text-dim)', lineHeight: 1.45 }}>{f.desc}</span>
-                    </div>
-                  ))}
-                </div>
+                <GroupHeader label={g.label} count={g.earned} total={g.total} blurb={g.blurb} hidden={g.hidden} />
+                {items.length > 0 && (
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))', gap: 8 }}>
+                    {items.map(f => {
+                      const key = pinKey('feat', f.id)
+                      const pinned = isPinned(key)
+                      return (
+                        <FeatCard key={f.id} f={f} when={dateFor(dates, 'feat', f.id, f.earned)}
+                          pinned={pinned} canPin={pinnableFeat(f) && (pinned || !pinsFull)}
+                          onPin={() => onPin(key)} />
+                      )
+                    })}
+                  </div>
+                )}
               </div>
             )
           })}
@@ -523,13 +742,17 @@ function Prizes({ data }) {
 // every other part of this feature already uses — down to the header icon.
 //
 // The shelf answers "what do I have". It cannot answer "what did I actually do,
-// and when" — a medallion reading *Sisyphus* says nothing about the evening it
-// was earned, and a wall of thirty of them says nothing about the order any of
-// it happened in. This is the same data on its other axis.
+// and when" — a medallion reading *Sisyphus Prime* says nothing about the
+// evening it was earned, and a wall of thirty of them says nothing about the
+// order any of it happened in. This is the same data on its other axis.
 //
-// Entries arrive unresolved (`{at, kind, id, n}`) and are named here from the
-// ladders and feats already in the payload, so the history never carries a
-// second frozen copy of every label and a renamed rung reads correctly.
+// Entries arrive unresolved (`{at, kind, id, n}`) and are named from the
+// ladders and feats already in the payload (`roundsRules.recordEntries`), so
+// the history never carries a second frozen copy of every label and a renamed
+// rung reads correctly. A milestone feat that landed with its rung rides the
+// rung's row ("A Solid Week · Steady Hand · rung 4 of 13 · and A Quiet Week"),
+// its points added in, so one accomplishment is one row and the running total
+// is unchanged (2026-11-28).
 //
 // Naming is not enough on its own: a row reading "Geological Layer · Hoarder ·
 // rung 12 of 21" says when and where, and never *for what*. Each row therefore
@@ -547,98 +770,8 @@ function Prizes({ data }) {
 // become a column of noise on a day when twenty rungs landed at once.
 const HISTORY_PREVIEW = 6
 
-// A rung threshold is frozen at its number, and every ladder's rung 1 fires on
-// a new install's first audit — so without this the record opens on a screenful
-// of "1 audits completed", "1 torrents seeding", "1 swaps complied with". Only
-// ever touches the first word of a bare "1", which is why `terms` is written
-// noun-first (see LADDER_FACET), and leaves -ss alone so "1 spotless" survives.
-function singularise(value, phrase) {
-  if (value !== '1' || !phrase) return phrase
-  const [head, ...rest] = phrase.split(' ')
-  const one = /(x|s|z|ch|sh)es$/.test(head) ? head.slice(0, -2)
-    : /ss$/.test(head) ? head
-      : head.replace(/s$/, '')
-  return [one, ...rest].join(' ')
-}
-
-function fmtDay(iso) {
-  const d = new Date(iso)
-  if (isNaN(d)) return String(iso || '').slice(0, 10)
-  return d.toLocaleDateString(undefined, { day: '2-digit', month: 'short', year: 'numeric' })
-}
-
-function Timeline({ data }) {
+function Timeline({ entries, points }) {
   const [showAll, setShowAll] = useState(false)
-  const { history, ladders, feats, rank } = data
-
-  // Resolve once, not per render row. `prior` entries carry their own counts and
-  // resolve to nothing — they are the "earned before auditorr kept dates" marker
-  // an upgraded install opens with.
-  const byLadder = useMemo(() => Object.fromEntries((ladders || []).map(l => [l.id, l])), [ladders])
-  const byFeat   = useMemo(() => Object.fromEntries((feats   || []).map(f => [f.id, f])), [feats])
-
-  const named = useMemo(() => (history || []).map((e, i) => {
-    if (e.kind === 'prior') {
-      const bits = []
-      if (e.rungs) bits.push(`${e.rungs} rung${e.rungs === 1 ? '' : 's'}`)
-      if (e.feats) bits.push(`${e.feats} feat${e.feats === 1 ? '' : 's'}`)
-      return {
-        key: `p${i}`, at: e.at, icon: 'trophy', prior: true,
-        label: `${bits.join(' and ')} earned before this`,
-        meta: 'auditorr only started dating these at this upgrade',
-        detail: '', points: null,
-      }
-    }
-    if (e.kind === 'feat') {
-      const f = byFeat[e.id]
-      return {
-        key: `f${i}-${e.id}`, at: e.at, icon: 'trophy',
-        label: f ? f.label : e.id,
-        // The feat's own condition, because the name never carries it: "It Was
-        // Always Here" and "Overqualified" say nothing about what was actually
-        // done. Sans, exactly as the same sentence is set on the shelf — it is
-        // prose, not a readout, and typeface follows kind.
-        meta: f && f.desc ? `feat · ${f.desc}` : 'feat',
-        detail: '', points: f ? f.points : null,
-      }
-    }
-    const l = byLadder[e.id]
-    const t = l && (l.tiers || [])[e.n - 1]
-    return {
-      key: `r${i}-${e.id}-${e.n}`, at: e.at, icon: e.id,
-      label: t ? t.label : e.id,
-      meta: l
-        ? <>{l.name}<span style={{ fontFamily: 'var(--mono)' }}> · rung {e.n} of {l.tiers_total}</span></>
-        : <span style={{ fontFamily: 'var(--mono)' }}>rung {e.n}</span>,
-      // What the rung actually took. The name is a punchline and the rung
-      // number only says where it sits — neither says 25 TB, so a record built
-      // from the two answered "when" and never "for what". `terms` rather than
-      // the tile's `measures`: the tile has its medallion, its ladder name and
-      // a blurb around it, so "unbroken" lands there and is unbroken at *what*
-      // here. Falls back to `measures` so a payload from before the field
-      // still says something.
-      detail: t ? [t.at_label, singularise(t.at_label, l.terms || l.measures)]
-        .filter(Boolean).join(' ') : '',
-      points: t ? t.points : null,
-    }
-  }), [history, byLadder, byFeat])
-
-  // The running total is walked **backwards from the rank readout**, not
-  // forwards from zero. Forwards would disagree with the number at the top of
-  // the page: that total also carries the setup steps and, on an upgraded
-  // install, everything earned before the record started keeping dates —
-  // neither of which is a dated entry. Anchoring at the top makes the newest
-  // row equal the header exactly, and drops the residue where it belongs, on
-  // the oldest rows and on the `prior` marker, which is the row whose whole job
-  // is to say there was something before this.
-  const entries = useMemo(() => {
-    let running = (rank && rank.points) || 0
-    return named.map(e => {
-      const total = Math.max(0, running)
-      running -= e.points || 0
-      return { ...e, total }
-    })
-  }, [named, rank])
 
   if (!entries.length) return null
 
@@ -660,7 +793,7 @@ function Timeline({ data }) {
             the newest row's running total equals it, so the column explains
             itself without a table header. */}
         <span style={{ fontFamily: 'var(--mono)', fontSize: 'var(--font-sm)', color: 'var(--text-dim)' }}>
-          {entries.length} entries · {((rank && rank.points) || 0).toLocaleString()} pts
+          {entries.length} entries · {(points || 0).toLocaleString()} pts
         </span>
       </div>
 
@@ -676,10 +809,28 @@ function Timeline({ data }) {
       }}>
         {shown.map((e, i) => {
           const day = fmtDay(e.at)
+          const prior = e.kind === 'prior'
           // Only the first row of a day prints its date. Twenty rungs cross on
           // the first audit of a new install, and twenty identical dates in a
           // column is a wall, not a timeline.
           const newDay = i === 0 || fmtDay(shown[i - 1].at) !== day
+          let label = e.label
+          let meta
+          if (prior) {
+            const bits = []
+            if (e.rungs) bits.push(`${e.rungs} rung${e.rungs === 1 ? '' : 's'}`)
+            if (e.feats) bits.push(`${e.feats} feat${e.feats === 1 ? '' : 's'}`)
+            label = `${bits.join(' and ')} earned before this`
+            meta = 'auditorr only started dating these at this upgrade'
+          } else if (e.kind === 'feat') {
+            // The feat's own condition, because the name never carries it:
+            // "It Was Always Here" and "Overqualified" say nothing about what
+            // was actually done. Sans, exactly as the same sentence is set on
+            // the shelf — it is prose, not a readout, and typeface follows kind.
+            meta = <>{entryWhere(e)}{e.desc ? ` · ${e.desc}` : ''}</>
+          } else {
+            meta = entryWhere(e)
+          }
           return (
             <div key={e.key} style={{ display: 'flex', alignItems: 'stretch', gap: 10 }}>
               <span style={{
@@ -700,22 +851,22 @@ function Timeline({ data }) {
                 display: 'flex', alignItems: 'center', gap: 9,
                 flex: 1, minWidth: 0, padding: '5px 0 5px 2px',
               }}>
-                <span style={{ color: e.prior ? 'var(--text-faint)' : 'var(--text-dim)', display: 'flex', flexShrink: 0 }}>
+                <span style={{ color: prior ? 'var(--text-faint)' : 'var(--text-dim)', display: 'flex', flexShrink: 0 }}>
                   <Icon name={e.icon} size={14} />
                 </span>
                 {/* flexShrink 0: the rung's own name is the row, and it is
                     short. When space runs out it is the ladder position beside
                     it that gives way, not this. */}
                 <span style={{
-                  fontSize: 'var(--font-md)', fontWeight: e.prior ? 400 : 500,
-                  color: e.prior ? 'var(--text-dim)' : 'var(--text)',
-                  flexShrink: e.prior ? 1 : 0,
+                  fontSize: 'var(--font-md)', fontWeight: prior ? 400 : 500,
+                  color: prior ? 'var(--text-dim)' : 'var(--text)',
+                  flexShrink: prior ? 1 : 0,
                   overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
-                }}>{e.label}</span>
+                }}>{label}</span>
                 <span style={{
                   fontSize: 'var(--font-sm)', color: 'var(--text-dim)',
                   flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
-                }}>{e.meta}</span>
+                }}>{meta}</span>
                 {/* What it took, in its own column rather than tacked onto the
                     meta above: the meta is the flexible one and ellipsizes
                     first, which would drop precisely the figure this column
@@ -724,12 +875,17 @@ function Timeline({ data }) {
                     feats, and the 88px would come straight out of the sentence
                     beside it, which is the longest thing in the card. The two
                     number columns after it are fixed-width, so the right-hand
-                    edge stays put either way. */}
+                    edge stays put either way.
+
+                    It gives way second, after the meta (2026-11-28): fixed, it
+                    pushed the page sideways on an iPad in portrait, where the
+                    meta is already gone. Its hover keeps the whole figure. */}
                 {e.detail && (
-                  <span style={{
+                  <span title={e.detail} style={{
                     fontFamily: 'var(--mono)', fontSize: 'var(--font-sm)',
-                    color: 'var(--text-dim)', flexShrink: 0,
-                    minWidth: 88, textAlign: 'right', whiteSpace: 'nowrap',
+                    color: 'var(--text-dim)', flex: '0 1 auto', minWidth: 0,
+                    textAlign: 'right', whiteSpace: 'nowrap',
+                    overflow: 'hidden', textOverflow: 'ellipsis',
                   }}>{e.detail}</span>
                 )}
                 {/* Two figures, and the order is the point: what this one was
@@ -1037,10 +1193,31 @@ function SetupPanel({ setup, onNavigate }) {
   )
 }
 
+// The accessor itself can throw (a private window, blocked site data), so
+// every read and write goes through this and copes with null.
+const store = () => {
+  try { return window.localStorage } catch { return null }
+}
+
+// "Since your last visit on 25 Nov 2026: 3 rungs and 1 feat, +465 pts." Counts
+// only: the names are in Recently earned, each new one marked.
+function sinceLine(seen, fresh) {
+  const { rungs, feats, points } = sinceSummary(fresh)
+  const parts = []
+  if (rungs) parts.push(`${rungs} rung${rungs === 1 ? '' : 's'}`)
+  if (feats) parts.push(`${feats} feat${feats === 1 ? '' : 's'}`)
+  const when = seen && seen.on ? ` on ${fmtDay(seen.on)}` : ''
+  return `Since your last visit${when}: ${parts.join(' and ')}, +${points.toLocaleString()} pts.`
+}
+
 // ── Page ─────────────────────────────────────────────────────────────────────
 export default function Rounds({ onNavigate }) {
   const [data, setData]   = useState(null)
   const [error, setError] = useState(null)
+  // What this browser had seen before this visit, read once: entries arriving
+  // while the page stays open are still new against it.
+  const [seen] = useState(() => readSeen(store()))
+  const [pins, setPins] = useState(() => readPins(store()))
 
   const load = useCallback(() => {
     api.nextSteps()
@@ -1053,6 +1230,22 @@ export default function Rounds({ onNavigate }) {
   // audit, so that is the one event that can change this page. Without this it
   // sat on pre-scan data for as long as it was left open.
   useAuditComplete(load)
+
+  // The marker moves on with every load; see `writeSeen`.
+  useEffect(() => { if (data) writeSeen(store(), data.history) }, [data])
+
+  const entries = useMemo(() => (data ? recordEntries(data) : []), [data])
+  const fresh = useMemo(() => newSince(entries, seen), [entries, seen])
+  const freshKeys = useMemo(() => new Set(fresh.map(e => e.key)), [fresh])
+  const dates = useMemo(() => earnedDates(data && data.history), [data])
+
+  // Written only when a pin changes, never on load.
+  const onPin = useCallback(key => {
+    const next = togglePin(pins, key)
+    if (next === pins) return
+    setPins(next)
+    writePins(store(), next)
+  }, [pins])
 
   if (error) return <div style={{ padding: 'var(--page-gutter)' }}><WorkflowError message={error} /></div>
   if (!data)  return <div style={{ padding: 'var(--page-gutter)' }}><LoadingRow label="Working out what you should be doing…" /></div>
@@ -1076,6 +1269,15 @@ export default function Rounds({ onNavigate }) {
           {data.stage === 'setup' && (
             <p style={{ fontSize: 'var(--font-base)', color: 'var(--text-dim)', marginTop: 6, lineHeight: 1.55, maxWidth: 620 }}>
               auditorr has nothing to audit yet. Finish the checklist and the rest of this page fills in.
+            </p>
+          )}
+          {/* Since your last visit (2026-11-28), the piece of the design's
+              closed phase 3 that still fit: Steam, Xbox and PlayStation all
+              open on what's new. Only when something is, and never on a first
+              visit, when everything would be. */}
+          {data.stage !== 'setup' && fresh.length > 0 && (
+            <p style={{ fontSize: 'var(--font-base)', color: 'var(--text-dim)', marginTop: 6, lineHeight: 1.55, maxWidth: 620 }}>
+              {sinceLine(seen, fresh)}
             </p>
           )}
         </div>
@@ -1132,14 +1334,16 @@ export default function Rounds({ onNavigate }) {
 
       {/* The shelf, last. Browsing prizes is a different intent from doing the
           work, and it was burying the work when it led the page. */}
-      {data.stage !== 'setup' && <Prizes data={data} />}
+      {data.stage !== 'setup' && (
+        <Prizes data={data} entries={entries} freshKeys={freshKeys} dates={dates} pins={pins} onPin={onPin} />
+      )}
 
       {/* And the record of it, under the shelf: the shelf is what you have, this
           is what you did. It sits after rather than before because it is the
           rarer intent of the two — you come to the shelf to see what is next
           and to this to look back. Renders nothing until there is something to
           look back on. */}
-      {data.stage !== 'setup' && <Timeline data={data} />}
+      {data.stage !== 'setup' && <Timeline entries={entries} points={data.rank && data.rank.points} />}
 
       {health?.score != null && (
         <div style={{ fontFamily: 'var(--sans)', fontSize: 'var(--font-sm)', color: 'var(--text-dim)' }}>

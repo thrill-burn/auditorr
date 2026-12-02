@@ -379,14 +379,23 @@ def test_next_prize_names_its_ladder_and_its_rung():
 # ── Feats ────────────────────────────────────────────────────────────────────
 
 def test_every_feat_belongs_to_a_declared_group():
+    """A group counts the feats its grid shows (2026-11-28): a milestone is on
+    its rung, so counting it there made Scale read 6/20 over two cards. A hidden
+    feat is counted, as Steam counts its own, and `hidden` says how many."""
     st = rounds.build_state(_cfg(), _results(_details()), _runs())
     known = {gid for gid, _, _ in rounds.FEAT_GROUPS}
     assert {f['group'] for f in st['feats']} <= known
     assert len({f['id'] for f in st['feats']}) == len(st['feats']), 'duplicate feat id'
+    listed = {g['id'] for g in st['feat_groups']}
     for g in st['feat_groups']:
-        assert g['total'] > 0, f"{g['id']} has no feats"
-        assert g['earned'] == sum(
-            1 for f in st['feats'] if f['group'] == g['id'] and f['earned'])
+        shown = [f for f in st['feats'] if f['group'] == g['id'] and 'rung' not in f]
+        assert g['total'] == len(shown) > 0, f"{g['id']} is listed with nothing to show"
+        assert g['earned'] == sum(1 for f in shown if f['earned'])
+        assert g['hidden'] == sum(1 for f in shown if f.get('hidden') and not f['earned'])
+    # Every feat the grid shows sits in a listed group; a group with none
+    # (Giving back, all of whose feats are rungs) isn't listed.
+    assert {f['group'] for f in st['feats'] if 'rung' not in f} == listed
+    assert 'give' not in listed
 
 
 def test_a_small_library_still_has_something_to_earn_on_every_axis():
@@ -395,6 +404,10 @@ def test_a_small_library_still_has_something_to_earn_on_every_axis():
     A 200 GB library with one tracker is the ordinary case. If the size and
     upload axes only start rewarding at 100 TB, this whole layer reads as
     written for somebody else.
+
+    Read off every feat, milestones included (2026-11-28): the axis is what's
+    earnable, and a milestone is earned and shown, on its rung. The groups'
+    own counts cover only the grid (the test above).
     """
     det = _details(
         total_media_size=200 * GB, hardlinked_media_size=180 * GB,
@@ -404,9 +417,9 @@ def test_a_small_library_still_has_something_to_earn_on_every_axis():
     res = _results(det, tracker_file_stats={'one.cc': {'seeding_size': 150 * GB,
                                                        'seeding_count': 90}})
     st = rounds.build_state(_cfg(), res, _runs(3), lifetime_uploaded=20 * GB)
-    by_group = {g['id']: g for g in st['feat_groups']}
     for gid in ('start', 'clean', 'scale', 'give'):
-        assert by_group[gid]['earned'] >= 1, f"nothing reachable in '{gid}'"
+        earned = [f for f in st['feats'] if f['group'] == gid and f['earned']]
+        assert earned, f"nothing reachable in '{gid}'"
 
 
 def test_ladder_progress_is_between_tiers_not_from_zero():
@@ -1231,6 +1244,135 @@ def test_the_two_streak_ladders_never_share_a_rung_name():
     """They sit side by side in "Closest to unlocking"."""
     assert not (set(rounds.TIER_TITLES['sentinel'])
                 & set(rounds.TIER_TITLES['singleton']))
+
+
+# ── One accomplishment, one entry (2026-11-28) ───────────────────────────────
+#
+# Seventy-four feats were a ladder rung said again, so one event paid twice and
+# the record listed it twice. Each is a milestone on its rung now (FEAT_RUNG):
+# shown beside the rung, folded into its row, out of the feats grid, and still
+# a feat underneath, with its latch, its history entry and its points.
+
+def _daily_runs(days, score, triggers=('manual', 'watchdog', 'scheduled'), secs=300):
+    now = datetime.now()
+    return [{'ran_at': (now - timedelta(days=k)).isoformat(), 'status': 'ok',
+             'health_score': score, 'trigger': triggers[k % len(triggers)],
+             'duration_seconds': secs, 'peak_rss_mb': 300}
+            for k in range(days)]
+
+
+def _milestone_fixtures():
+    """Three libraries far enough apart that most milestones are earned in one
+    and not in another, with counters but no latches: a feat and its rung must
+    then agree on the inputs alone."""
+    ago = lambda d: (datetime.now() - timedelta(days=d)).isoformat()
+    small = (_details(total_media_size=50 * GB, hardlinked_media_size=25 * GB,
+                      total_torrents_size=40 * GB, orphaned_torrent_count=3,
+                      media_file_count=250, torrent_file_count=250, title_count=50,
+                      max_seed_secs=10 * 86400),
+             _runs(3, score=60.0), 0, 1, 0, {})
+    mid = (_details(total_media_size=17 * TB, hardlinked_media_size=int(15.5 * TB),
+                    total_torrents_size=15 * TB, media_file_count=4000,
+                    torrent_file_count=4000, title_count=732, max_seed_secs=400 * 86400),
+           _daily_runs(300, 92.0), 22 * TB, 9, 1.74,
+           {'shoveled': 269, 'backfilled': 63, 'trumps': 29, 'immaculate_since': ago(40)})
+    huge = (_details(total_media_size=3 * 1024 * TB, hardlinked_media_size=int(3 * 1024 * TB * 0.995),
+                     total_torrents_size=3 * 1024 * TB, media_file_count=10_000_000,
+                     torrent_file_count=10_000_000, title_count=20000, max_seed_secs=400 * 86400),
+            _daily_runs(2000, 100.0), 200 * TB, 12, 2.5,
+            {'shoveled': 20000, 'backfilled': 2000, 'trumps': 6, 'immaculate_since': ago(400)})
+    out = []
+    for det, runs, up, n_trackers, mult, prog in (small, mid, huge):
+        seeding = 100 * TB if up > 50 * TB else 27 * TB
+        res = _results(det, tracker_file_stats={
+            f't{i}.cc': {'seeding_size': seeding // n_trackers, 'seeding_count': 100}
+            for i in range(n_trackers)})
+        res['dashboard']['cross_seed_stats'] = {'multiplier': mult}
+        out.append(rounds.build_state(_cfg(), res, runs, lifetime_uploaded=up, progress=prog))
+    return out
+
+
+def test_a_milestone_is_its_rung_said_again():
+    """Each FEAT_RUNG pair is one fact: the threshold is a real rung, the rung
+    carries the feat as its milestone, and across three very different
+    libraries the feat is earned exactly when the rung is. A feat mapped onto a
+    rung it differs from (a strict `>`, another input) fails here."""
+    states = _milestone_fixtures()
+    both = set()
+    for st in states:
+        by_id = {l['id']: l for l in st['ladders']}
+        feats = {f['id']: f for f in st['feats']}
+        for fid, (lid, at) in rounds.FEAT_RUNG.items():
+            tier = next((t for t in by_id[lid]['tiers'] if t['at'] == at), None)
+            assert tier, f'{fid}: {lid} has no rung at {at}'
+            assert feats[fid]['rung'] == {'ladder': lid, 'n': tier['n']}
+            assert tier['milestone']['id'] == fid
+            assert feats[fid]['earned'] == tier['earned'], \
+                f'{fid} is earned {feats[fid]["earned"]} where {lid} rung {tier["n"]} is {tier["earned"]}'
+    for fid in rounds.FEAT_RUNG:
+        seen = {next(f for f in st['feats'] if f['id'] == fid)['earned'] for st in states}
+        if seen == {True, False}:
+            both.add(fid)
+    # Teeth: the agreement means something only where the fixtures move it.
+    assert len(both) >= 60, f'only {len(both)} milestones ever change state'
+
+
+def test_milestones_move_no_points():
+    """Presentation only: a milestone's points are still in the total, and
+    Trophy Hunter still counts it, so no rank or rung moves on the upgrade."""
+    for st in _milestone_fixtures():
+        setup = sum(s['points'] for s in st['setup']['steps'] if s['done'])
+        assert st['rank']['points'] == (setup + sum(l['points'] for l in st['ladders'])
+                                       + sum(f['points'] for f in st['feats'] if f['earned']))
+        hunter = next(l for l in st['ladders'] if l['id'] == 'trophyhunter')
+        assert hunter['value'] == sum(1 for f in st['feats'] if f['earned'])
+
+
+def test_no_rung_is_named_after_its_own_ladder():
+    """It read *Clone Hunter / Clone Hunter* on a tile and *Kingmaker ·
+    Kingmaker · rung 6 of 14* in the record (twelve ladders did)."""
+    st = rounds.build_state(_cfg(), _results(_details()), _runs())
+    for l in st['ladders']:
+        assert l['name'] not in [t['label'] for t in l['tiers']], l['id']
+
+
+def test_a_rung_shares_a_name_only_with_its_own_milestone():
+    """With a milestone beside its rung, a rung named like some *other* feat
+    reads as that feat: Custodian's "Immaculate" (98% best health) beside the
+    all-three-zeros feat Immaculate. A feat named after the very rung it
+    repeats ("A Small Circle") is one thing, and the page says it once."""
+    st = rounds.build_state(_cfg(), _results(_details()), _runs())
+    feats = {f['label']: f['id'] for f in st['feats']}
+    for l in st['ladders']:
+        for t in l['tiers']:
+            if t['label'] in feats:
+                ms = t.get('milestone')
+                assert ms and ms['id'] == feats[t['label']], \
+                    f"{l['id']} rung {t['n']} is named like the feat {feats[t['label']]}"
+
+
+def test_hidden_feats_are_counted_and_out_of_sight():
+    st = rounds.build_state(_cfg(), _results(_details()), _runs())
+    hidden = {f['id'] for f in st['feats'] if f.get('hidden')}
+    assert hidden == rounds.HIDDEN_FEATS
+    absurd = next(g for g in st['feat_groups'] if g['id'] == 'absurd')
+    assert absurd['hidden'] == len(rounds.HIDDEN_FEATS)
+    assert not any(f['id'] in rounds.FEAT_RUNG for f in st['feats'] if f.get('hidden'))
+
+
+def test_a_locked_feat_that_counts_says_how_far_it_has_to_go():
+    """Steam, Xbox and PS5 put a bar on a locked achievement that counts."""
+    prog = {'orphan_kills': 4, 'dupe_kills': 3}
+    st = rounds.build_state(_cfg(), _results(_details()), _runs(), progress=prog)
+    seasoned = next(f for f in st['feats'] if f['id'] == 'fifteen_kills')
+    assert not seasoned['earned']
+    assert seasoned['progress'] == {'value': 7.0, 'target': 15, 'value_label': '7',
+                                    'target_label': '15', 'pct': 46.7}
+    # A milestone has its ladder's bar, and a feat that's simply done or not
+    # has none.
+    for f in st['feats']:
+        if 'rung' in f or f['id'] in ('night_owl', 'immaculate', 'overqualified'):
+            assert 'progress' not in f, f['id']
 
 
 # ── Backfill pays per file, at the event ─────────────────────────────────────

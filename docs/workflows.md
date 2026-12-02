@@ -53,13 +53,27 @@ install the slowest workflow in the app as step one.
 ### Useless prizes
 
 Under the work is a shelf of prizes, and the heading is not being modest: over
-650 tiers across 42 ladders, plus 109 one-off feats, for things like how much you
-have, how much you've given back, and how long auditorr has been running. Every
-rung is named rather than numbered — the joke only works if it's specific — and
-each medallion shows which rung you're on out of how many, and says what its
-number counts, because a name like *Geological Layer* means nothing on its own.
-Open one and you get the full ladder: every rung named, with the threshold that
-unlocks it.
+650 rungs across 42 ladders, plus three dozen one-off feats, for things like how
+much you have, how much you've given back, and how long auditorr has been
+running. Every rung is named rather than numbered — the joke only works if it's
+specific — and each medallion shows which rung you're on out of how many, and
+says what its number counts, because a name like *Geological Layer* means nothing
+on its own. Open one and you get the full ladder: every rung named, with the
+threshold that unlocks it and the day you reached it.
+
+The prizes open on two short lists: **Closest to unlocking**, the rungs you're
+nearest, and **Recently earned**, the last five, with anything new since your
+last visit marked *new*. A line under the page title says how much that was.
+**Pin** up to five ladders or feats (from a ladder's panel, a feat's card or the
+list itself) and they lead *Closest to unlocking*; pin three and the list is only
+what you pinned. Your browser remembers your pins and your last visit.
+
+Feats are the one-offs. A locked one that counts something shows how far along
+you are (*7 / 15*), an earned one says the day you earned it, and a few are
+hidden until you earn them. A feat that's a ladder's rung said again, such as
+*A Quiet Week* beside Steady Hand's seven-day rung, is that rung's **milestone**:
+it's shown on the rung in the ladder's panel instead of as a card of its own, so
+the same thing isn't on the page twice. It still pays its points.
 
 The shelf tries hard not to go dead once your library is in good shape, which is
 the point at which a prize layer usually gives up on you. Several ladders exist
@@ -90,7 +104,7 @@ Under the shelf is **The record**: every rung and every feat, newest first, with
 day it landed, what it was worth, and a running points total down the right that
 ends on the same figure as the rank at the top of the page. The shelf is what
 you have; this is what you did, and when. It shows the last few and expands to
-everything.
+everything. A rung and its milestone that landed together are one row.
 
 <p><img src="rounds-history.png" alt="The achievement record at the foot of Rounds" width="100%" /></p>
 

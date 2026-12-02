@@ -2,8 +2,17 @@
 
 ## Unreleased
 
+### Features
+
+- **Rounds opens on what's close and what's new.** *Closest to unlocking* and a new *Recently earned* list now sit side by side at the top of the prizes, where they were under every medallion. A line under the page title says what you've earned since your last visit, and each new entry in *Recently earned* is marked *new*. Click a rung in either list to open its ladder.
+- **Pin up to five prizes on Rounds.** Pin a ladder from its panel, a feat from its card, or either from *Closest to unlocking*, and it leads that list. Pin three and the list is only what you pinned. Your browser remembers your pins.
+- **Each prize counts once on Rounds.** Most feats were a ladder's rung said again, such as *A Quiet Week* beside Steady Hand's seven-day rung, so one thing was on the page twice and twice in the record. Those feats are now *milestones*, shown beside their rung in the ladder's panel, and the record shows a rung and its milestone as one row. The feats list keeps the ones that are their own thing. Your points, your rank and everything you've earned are unchanged.
+- **Rounds' feats show their progress and their dates.** A locked feat that counts something shows how far along you are, such as *7 / 15*, and every earned feat and rung shows the day you earned it. Anything earned before Rounds started keeping dates says *before* that day. Three feats are hidden until you earn them, and their group says how many are left.
+
 ### Fixes
 
+- **Rung names on Rounds were cut off.** Long names such as *There Is No Higher Format* ended in "…" on every screen. They wrap to a second line now. Rungs named the same as their own ladder (*Clone Hunter* on the Clone Hunter ladder) or as an unrelated feat have new names; nothing you've earned changes.
+- **Rounds' record scrolled sideways on an iPad in portrait.** The figure for what each rung took now gives way before the page does, and hovering it shows the whole figure.
 - **The Torrents page showed no files in a short or narrow window.** The file list got only the height left under the cards, the filter bar and the tracker list. Nothing kept that from shrinking to nothing, so on an iPad in Split View, at a page zoom, or in any small window, the page ended at the tracker list with no files under it. The list now always has room for several rows, and the page scrolls down to it. The same goes for the Media page and the Changes page. A file list that fails to load now says so and offers *Retry*, where it used to show a loading placeholder forever.
 - **The Trackers page's Seeding size could read lower than your tracker's.** Three things left seeding torrents out of it:
   - A torrent queued to seed, or being checked or moved, didn't count. A client that queues its seeds read low all the time, and a scan that ran while your client was starting up read low until the next scan. These count now; stopped and errored torrents still don't. The Torrents page's *Seeding* filter and count include them too, and a forced download on qBittorrent shows as downloading where it showed as paused.
