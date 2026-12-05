@@ -6,10 +6,11 @@ import { useToast } from '../Toast'
 import {
   WorkflowPage, WorkflowHeader, EmptyState, LoadingRow, WorkflowError, WorkflowWarning, WorkflowCrossLink,
   ArrErrorsWarning, ActionBar, Button, Spinner, SpinKeyframes, SectionHeading, QualityChip, Checkbox,
-  ITEM_TITLE, tint, useAuditComplete, ConfirmExcludeModal, regKey, RegistrationWarning, Segmented, Disclosure,
+  ITEM_TITLE, MONO_TITLE, Dot, tint, useAuditComplete, ConfirmExcludeModal, regKey, RegistrationWarning, Segmented, Disclosure,
 } from './shared'
 import { ReplaceModal, SeasonPackModal, ForceImportModal } from './SeasonPack'
 import { ListFilterBar, useListFilters, usePruneSelection, DURATION_UNITS, SIZE_UNITS } from './ListFilters'
+import { emptyFilterState } from './listFilterRules'
 
 const VERDICTS = [
   {
@@ -470,6 +471,168 @@ function SeasonSwitchRow({ season: s, lead, clientName, onReplace, onFind }) {
   )
 }
 
+// T28 — Sonarr's and Radarr's stuck downloads, read live (`/triage/queue`) and
+// classified by what auditorr can prove about each one's torrent. Each verdict
+// is a word beside its dot, never a colour alone.
+const QUEUE_VERDICTS = {
+  in_library:     { label: 'Already in your library', color: 'var(--green)' },
+  not_in_client:  { label: 'Not in your client',      color: 'var(--green)' },
+  not_in_library: { label: 'Not imported',            color: 'var(--red)' },
+  downloading:    { label: 'Still downloading',       color: 'var(--text-dim)' },
+  unknown:        { label: 'Couldn’t check',          color: 'var(--yellow)' },
+}
+
+// The arr's tracked state, as words.
+const QUEUE_STATES = {
+  importblocked: 'import blocked', importpending: 'import pending', importing: 'importing',
+  downloading: 'downloading', failedpending: 'failed', failed: 'failed',
+}
+
+const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
+
+// The Triage row a queue item's torrent is, by registration.
+function triageRowFor(qItem, items) {
+  const t = qItem.torrent
+  if (!t) return null
+  return items.find(i => i.hash && regKey(i) === t.reg) || null
+}
+
+// What auditorr found, as one sentence. `arrName` is the instance's own name.
+function queueFinding(q, clientName, row) {
+  const arrName = q.connection_name || (q.service === 'radarr' ? 'Radarr' : 'Sonarr')
+  const title = q.service === 'radarr' ? 'movie' : 'series'
+  switch (q.verdict) {
+    case 'in_library':
+      return `Every video in it (${q.videos}) is a file ${arrName} already holds, hardlinked from the torrent in ${clientName}. Nothing is left to import.`
+    case 'not_in_client':
+      return `No torrent in ${clientName} has this download’s hash, so there’s nothing left for ${arrName} to import from it.`
+    case 'not_in_library': {
+      const lead = q.videos === 0
+        ? 'It holds no video file.'
+        : `${q.linked} of ${plural(q.videos, 'video')} ${q.linked === 1 ? 'is' : 'are'} in your library.`
+      return row
+        ? `${lead} The torrent is a Triage row below, where Retry import and Force import are.`
+        : `${lead} The last scan didn’t list it in Triage; the next one will, unless its files are excluded.`
+    }
+    case 'downloading':
+      return `${clientName} hasn’t finished this torrent, so ${arrName}’s warning is about the download, not the import.`
+    default:
+      switch (q.reason) {
+        case 'usenet': return 'A Usenet download has no torrent for auditorr to check.'
+        case 'no_download_id': return `${arrName} gave no torrent hash for this download.`
+        case 'client_unavailable': return `${clientName} didn’t answer in full, so auditorr couldn’t look for this torrent.`
+        case 'other_client': return `It isn’t in ${clientName}, and nothing else in ${arrName}’s queue from “${q.download_client || 'its download client'}” is either, so that may be a client auditorr doesn’t read.`
+        case 'ambiguous': return `This torrent is registered on more than one instance (${(q.instances || []).join(', ')}), and auditorr won’t pick one.`
+        case 'listing_unavailable': return `${clientName} didn’t return this torrent’s file list.`
+        case 'stat_failed': return 'auditorr couldn’t read one of its files on disk.'
+        case 'arr_unavailable': return `${arrName} didn’t list this ${title}’s library files.`
+        case 'no_arr_item': return `${arrName} couldn’t tell which ${title} this download is, and its videos have hardlinks auditorr can’t place.`
+        case 'completion_unknown': return `${clientName} didn’t say whether this torrent is finished.`
+        case 'not_checked': return 'auditorr checks the first 50 stuck downloads each time the page opens.'
+        default: return 'auditorr couldn’t check this download.'
+      }
+  }
+}
+
+function queueSectionTitle(items) {
+  const services = new Set(items.map(i => i.service))
+  if (services.size > 1) return 'Stuck in Sonarr’s and Radarr’s queues'
+  return services.has('radarr') ? 'Stuck in Radarr’s queue' : 'Stuck in Sonarr’s queue'
+}
+
+// The section's warnings: a queue read that failed, an arr that didn't answer,
+// a config the arrs couldn't be read from. Each is said, never an empty queue.
+function QueueProblems({ queue, onRetry }) {
+  const down = (queue?.connections || []).filter(c => !c.ok)
+  const msg = queue?.failed
+    ? `auditorr couldn’t read Sonarr’s and Radarr’s queues (${queue.failed}), so stuck downloads aren’t listed here.`
+    : queue?.config_error
+      ? `auditorr couldn’t read Sonarr’s and Radarr’s queues: ${queue.config_error}`
+      : down.length
+        ? `${down.map(c => c.name).join(', ')} didn’t answer, so ${down.length === 1 ? 'its queue isn’t' : 'their queues aren’t'} listed here: ${down.map(c => c.message).join(' · ')}`
+        : null
+  if (!msg) return null
+  return (
+    <WorkflowWarning>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+        <span style={{ flex: 1, minWidth: 240 }}>{msg}</span>
+        <Button size="sm" onClick={onRetry}>↻ Retry</Button>
+      </div>
+    </WorkflowWarning>
+  )
+}
+
+function QueueSection({ queue, items, clientName, onRetry, onShowRow }) {
+  if (!queue || queue.loading) return null
+  const stuck = queue.items || []
+  const problems = <QueueProblems queue={queue} onRetry={onRetry} />
+  if (stuck.length === 0) return problems
+  // A count, as every section's figure is. The verdicts are words on each line.
+  const meta = plural(stuck.length, 'download')
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+      <SectionHeading check={null} dot="var(--blue)" title={queueSectionTitle(stuck)} meta={meta}
+        desc={`Downloads Sonarr or Radarr is holding and won’t import. auditorr finds each one’s torrent in ${clientName} by its hash and checks whether its videos are already your library’s files, read live each time this page opens.`}
+      />
+      {problems}
+      <div style={{ background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 'var(--rl)', boxShadow: 'var(--elev-1)', overflow: 'hidden' }}>
+        {stuck.map(q => (
+          <QueueRow key={q.key} q={q} clientName={clientName} row={triageRowFor(q, items)} onShowRow={onShowRow} />
+        ))}
+      </div>
+    </div>
+  )
+}
+
+function QueueRow({ q, clientName, row, onShowRow }) {
+  const v = QUEUE_VERDICTS[q.verdict] || QUEUE_VERDICTS.unknown
+  const season = q.service === 'sonarr' && q.seasons?.length === 1 ? ` · S${String(q.seasons[0]).padStart(2, '0')}` : ''
+  const state = QUEUE_STATES[String(q.state || '').toLowerCase()] || q.status || ''
+  const t = q.torrent
+  return (
+    <div style={{ display: 'flex', alignItems: 'center', gap: 14, padding: '12px 14px', borderBottom: '1px solid var(--border)' }}>
+      <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 4 }}>
+        <div style={{ ...(q.arr_title ? ITEM_TITLE : MONO_TITLE), overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+          title={q.title}>
+          {q.arr_title ? `${q.arr_title}${q.year ? ` (${q.year})` : ''}${season}` : q.title || q.download_id}
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          {q.arr_title && q.title && (
+            <span style={{ fontSize: 'var(--font-sm)', fontFamily: 'var(--mono)', color: 'var(--text)', overflowWrap: 'anywhere' }}>{q.title}</span>
+          )}
+          <span style={{ fontSize: 'var(--font-sm)', color: 'var(--text-dim)' }}>
+            {q.connection_name}{state ? ` · ${state}` : ''}
+          </span>
+          {t && (
+            <span style={{ fontSize: 'var(--font-sm)', fontFamily: 'var(--mono)', color: 'var(--text-dim)', overflowWrap: 'anywhere' }}
+              title={t.instance_name ? `On ${t.instance_name}` : undefined}>
+              {[t.tracker, t.category].filter(Boolean).join(' · ')}
+            </span>
+          )}
+        </div>
+        {(q.messages || []).map(m => (
+          <span key={m} style={{ fontSize: 'var(--font-sm)', fontFamily: 'var(--mono)', color: 'var(--text-dim)', overflowWrap: 'anywhere' }}>
+            “{m}”
+          </span>
+        ))}
+        <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, marginTop: 2 }}>
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0, fontSize: 'var(--font-base)', fontWeight: 600, color: v.color }}>
+            <Dot color={v.color} />{v.label}
+          </span>
+          <span style={{ fontSize: 'var(--font-base)', color: 'var(--text-dim)', lineHeight: 1.5 }}>
+            {queueFinding(q, clientName, row)}
+          </span>
+        </div>
+      </div>
+      {q.verdict === 'not_in_library' && row && (
+        <Button onClick={() => onShowRow(row, t?.name)} title="Narrow the list below to this torrent">
+          Show the row
+        </Button>
+      )}
+    </div>
+  )
+}
+
 function TriageRow({ item, color, checked, onToggle, client, onNavigate, pending, rescanned, unconfirmed }) {
   const p = item.parsed || {}
   const seTag = episodeTag(item)
@@ -747,6 +910,19 @@ export default function Triage({ onNavigate, cleanupCount, initialSearch }) {
   const [verify, setVerify] = useState(null)
   const verifyGen = useRef(0)   // bumped to cancel a superseded verify loop
 
+  // T28 — the arrs' stuck downloads, read live once the report has painted, as
+  // verify is: Triage's GET stays at zero client calls. null (not asked yet) |
+  // { loading: true } | the endpoint's answer | { failed: message }.
+  const [queue, setQueue] = useState(null)
+  const queueGen = useRef(0)
+  const loadQueue = useCallback(() => {
+    const gen = ++queueGen.current
+    setQueue({ loading: true })
+    api.triageQueue()
+      .then(r => { if (gen === queueGen.current) setQueue(r) })
+      .catch(e => { if (gen === queueGen.current) setQueue({ failed: e.message }) })
+  }, [])
+
   // Fold one batch of live details into the report: recovered torrents drop,
   // verdicts re-resolve via their phase-1 alternatives, live stats fill in.
   // Returns the keys of dropped (recovered) rows — computed purely from the
@@ -853,18 +1029,18 @@ export default function Triage({ onNavigate, cleanupCount, initialSearch }) {
         runVerify(kept)
       })
       .catch(e => setError(e.message))
-      .finally(() => setLoading(false))
+      .finally(() => { setLoading(false); loadQueue() })
     api.getConfig().then(cfg => {
       const isQui = cfg.TORRENT_SOURCE === 'qui'
       const host = isQui ? cfg.QUI_HOST : cfg.QB_HOST
       setClient(host ? { name: isQui ? 'qui' : 'qBittorrent' } : null)
       setClientDeleteAllowed(!!cfg.ALLOW_CLIENT_DELETE)
     }).catch(() => {})
-  }, [runVerify])
+  }, [runVerify, loadQueue])
 
   useEffect(() => {
     load()
-    return () => { verifyGen.current++; importGen.current++ }   // stop polling after unmount
+    return () => { verifyGen.current++; importGen.current++; queueGen.current++ }   // stop polling after unmount
   }, [load])
 
   // Phase 1 answers from the *last audit's* stored rows, so a fix that changes
@@ -881,6 +1057,16 @@ export default function Triage({ onNavigate, cleanupCount, initialSearch }) {
   const [filters, setFilters, { visible, unknownHidden }] = useListFilters('auditorr_filters_triage', FILTER_FIELDS, items, initialSearch)
   const visibleKeys = useMemo(() => visible.map(itemKey), [visible])
   usePruneSelection(visibleKeys, setSelected)
+
+  // T28 — a stuck download that isn't imported is a Triage row: narrow the list
+  // to it alone, by the torrent's name where its path holds that, and bring the
+  // list into view.
+  const filterBarRef = useRef(null)
+  const showRow = useCallback((row, torrentName) => {
+    const q = torrentName && (row.rep_path || '').includes(torrentName) ? torrentName : (row.rep_path || torrentSearchName(row))
+    setFilters({ ...emptyFilterState(FILTER_FIELDS), q })
+    requestAnimationFrame(() => filterBarRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }))
+  }, [setFilters])
   // The page holds the largest `_TRIAGE_GROUP_CAP` rows, so a filter searches
   // those only. "Size under 5 GB" over a cut-off list is the smallest of the
   // largest, and the count must not read as everything there is.
@@ -1407,6 +1593,11 @@ export default function Triage({ onNavigate, cleanupCount, initialSearch }) {
         </div>
       )}
 
+      {!loading && (
+        <QueueSection queue={queue} items={items} clientName={client?.name || 'your client'}
+          onRetry={loadQueue} onShowRow={showRow} />
+      )}
+
       {!loading && !error && items.length === 0 && (
         <EmptyState
           title="Nothing to triage"
@@ -1462,6 +1653,7 @@ export default function Triage({ onNavigate, cleanupCount, initialSearch }) {
             </div>
           )}
 
+          <div ref={filterBarRef} style={{ scrollMarginTop: 16 }} />
           <ListFilterBar fields={FILTER_FIELDS} state={filters} onChange={setFilters}
             items={items} shown={visible.length} unknownHidden={unknownHidden} noun="torrent"
             unknownNote={verify?.running

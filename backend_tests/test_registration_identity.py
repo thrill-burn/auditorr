@@ -179,8 +179,9 @@ def route(sess, path, body):
 def test_a_single_instance_install_answers_exactly_what_it_answered():
     """One qui instance is the common install, and nothing about it may move (T2's
     precedent). Every value here was read off `132849c` before Phase 13; a new
-    field (`reg`, the two new report counters) is an addition and is stripped
-    before comparing, never a change to what was already there."""
+    field (`reg`, the two new report counters, TRIAGE T28's `category`) is an
+    addition and is stripped before comparing, never a change to what was
+    already there."""
     sess = _Qui({1: [torrent(h=H, save_path=SP1, size=1000, uploaded=50, seeding_time=100),
                      torrent(h=OTHER, save_path=SP1, size=300, uploaded=9, state='pausedUP',
                              name='Other.Film', seeding_time=40)]},
@@ -189,7 +190,7 @@ def test_a_single_instance_install_answers_exactly_what_it_answered():
     rows, report = listing(sess)
     fmap, trackers, snapshot, scan = file_map(sess)
 
-    assert [{k: v for k, v in r.items() if k != 'reg'} for r in rows] == [
+    assert [{k: v for k, v in r.items() if k not in ('reg', 'category')} for r in rows] == [
         {'hash': H, 'name': NAME, 'size': 1000, 'save_path': SP1, 'content_path': '',
          'progress': 1.0, 'completion_on': 1_789_000_000, 'tracker': 't.example',
          'instance_id': 1, 'instance_name': 'main'},

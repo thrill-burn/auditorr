@@ -429,7 +429,7 @@ def list_torrents(cfg):
 
     Returns ([rows], report) where a row is {'reg', 'hash', 'name', 'size',
     'save_path', 'content_path', 'progress', 'completion_on', 'tracker',
-    'instance_id', 'instance_name'} — size is the torrent's payload size, so
+    'category', 'instance_id', 'instance_name'} — size is the torrent's payload size, so
     cross-seeds of the same content report identical values (the Trumped
     workflow's sibling pre-filter). `save_path` and `content_path` are the
     client's own, unremapped. The last three fields are what Cleanup's live
@@ -468,6 +468,7 @@ def list_torrents(cfg):
                 'progress':      getattr(t, 'progress', None),
                 'completion_on': getattr(t, 'completion_on', None),
                 'tracker':       parts[2] if len(parts) > 2 else '',
+                'category':      getattr(t, 'category', '') or '',
                 'instance_id':   None,
                 'instance_name': None,
             })

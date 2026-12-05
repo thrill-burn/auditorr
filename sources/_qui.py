@@ -1069,7 +1069,7 @@ def list_torrents(cfg):
 
     Returns ([rows], report); a row is {'reg', 'hash', 'name', 'size',
     'save_path', 'content_path', 'progress', 'completion_on', 'tracker',
-    'instance_id', 'instance_name'}. The paths are unremapped; the completion
+    'category', 'instance_id', 'instance_name'}. The paths are unremapped; the completion
     fields are `_norm_torrent`'s, the same ones `fetch_file_map` reads, so
     Cleanup's live re-verify applies the audit's own claim rule
     (`sources.torrent_claimed_paths`).
@@ -1134,6 +1134,7 @@ def list_torrents(cfg):
                         'progress':      nt['progress'],
                         'completion_on': nt['completion_on'],
                         'tracker':       parts[2] if len(parts) > 2 else '',
+                        'category':      nt['category'],
                         'instance_id':   inst['id'],
                         'instance_name': inst.get('name', str(inst['id'])),
                     })

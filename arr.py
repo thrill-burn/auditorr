@@ -1609,6 +1609,51 @@ def _queue_messages(records):
     return list(dict.fromkeys(msgs))[:5]
 
 
+# A *pending* queue item (a delayed release, or one waiting for its download
+# client) isn't in a client yet. Both arrs build it from the pending-release
+# store with one of these statuses, no `downloadId` and no tracked state, and
+# their DELETE takes another path for it, where only `blocklist` applies. TRIAGE
+# T28 leaves them out.
+_QUEUE_PENDING_STATUSES = frozenset({'delay', 'downloadclientunavailable', 'fallback'})
+
+
+def queue_record_stuck(record):
+    """Whether a queue record is one TRIAGE T28 lists: a finished download the arr
+    is holding the import of (`_IMPORT_WAITING_STATES`), or any tracked download
+    the arr flags with a warning or an error. Never a pending release."""
+    if str(record.get('status') or '').lower() in _QUEUE_PENDING_STATUSES:
+        return False
+    return (str(record.get('trackedDownloadState') or '').lower() in _IMPORT_WAITING_STATES
+            or str(record.get('trackedDownloadStatus') or '').lower() in ('warning', 'error'))
+
+
+def read_arr_queue(conn):
+    """Every record of one arr's queue (`_read_queue`). Raises on a failed read."""
+    return _read_queue(conn, conn['service'])
+
+
+def arr_item_file_paths(cfg, conn, arr_id):
+    """Every library file one series or movie holds, as local paths. Raises on a failed read.
+
+    One call, not the media index: TRIAGE T28 asks about the handful of titles a
+    stuck queue names, and the index is the whole library. Sonarr's
+    `/api/v3/episodefile?seriesId=`, Radarr's `/api/v3/moviefile?movieId=`. A row
+    naming another title is dropped, for an arr that ignores the filter. Paths
+    are mapped as the media index maps them (`_apply_arr_media_path_mapping`).
+    """
+    radarr = conn['service'] == 'radarr'
+    arr_id = int(arr_id)
+    path = (f'/api/v3/moviefile?movieId={arr_id}' if radarr
+            else f'/api/v3/episodefile?seriesId={arr_id}')
+    files = _arr_get(conn['base_url'], conn['api_key'], path, timeout=_ARR_LIST_TIMEOUT)
+    if not isinstance(files, list):
+        raise LookupError(f"{conn['service']} answered its file list with a {type(files).__name__}")
+    owner = 'movieId' if radarr else 'seriesId'
+    rows = [{'path': f['path']} for f in files
+            if isinstance(f, dict) and f.get('path') and f.get(owner, arr_id) == arr_id]
+    return [r['path'] for r in _apply_arr_media_path_mapping(rows, conn, cfg)]
+
+
 def _queue_bytes(value):
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None

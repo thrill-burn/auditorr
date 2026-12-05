@@ -17,6 +17,7 @@ from datetime import datetime, timedelta
 from flask import Flask, g, jsonify, request, send_from_directory
 from flask_cors import CORS
 
+import arr_queue
 import rounds
 import sources
 from db import (
@@ -5242,6 +5243,22 @@ def workflows_triage_verify():
         log.warning("Triage verify: torrent detail fetch failed: %s", e)
         return jsonify({"status": "error", "message": str(e)}), 502
     return jsonify({"status": "success", "details": details})
+
+
+@app.route('/api/workflows/triage/queue')
+@require_auth
+def workflows_triage_queue():
+    """TRIAGE T28 — every arr's stuck downloads, read live and classified (`arr_queue`).
+
+    Its own request, asked after the page's first paint as `/triage/verify` is,
+    so Triage's GET stays at zero client calls. An arr or a client that didn't
+    answer is said in the body (`connections[].ok`, `client.checked`), never
+    as an empty queue.
+    """
+    cfg = db_load_config()
+    body = arr_queue.stuck_queue_report(cfg)
+    body['client_name'] = 'qui' if cfg.get('TORRENT_SOURCE') == 'qui' else 'qBittorrent'
+    return jsonify({'status': 'success', **body})
 
 
 # Junk auditorr can recognize in Triage and gently offer to exclude. Detection
