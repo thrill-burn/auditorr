@@ -4328,7 +4328,10 @@ def _display_group(name):
         return lead.group(1).strip()
     root, ext = posixpath.splitext(name)
     tail = (root if ext.lower() in _VIDEO_EXTS else name).rsplit('-', 1)[-1].strip()
-    return tail if re.sub(r'[^a-z0-9]', '', tail.lower()) == tag else tag
+    if re.sub(r'[^a-z0-9]', '', tail.lower()) == tag:
+        return tail
+    # A group read from a trailing metadata block (`… English - Encoder GRP)`).
+    return next((w for w in reversed(re.findall(r'[^\W_]+', name)) if w.lower() == tag), tag)
 
 
 def _mark_season_packs(items):

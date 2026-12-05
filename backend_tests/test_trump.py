@@ -770,6 +770,58 @@ class TitleSoftMatchTests(unittest.TestCase):
         self.assertEqual(brk["title"], "same")
 
 
+class MetadataBlockNameTests(unittest.TestCase):
+    """TR26 — a tracker that names a release `Title (Year) (…metadata… - Encoder
+    GRP)`. The PM spells the same release scene-style, and the encoder, the
+    language and the group were title words, so a one-word title shared 1 of 4
+    words, under the gate, and step 3 found no torrent."""
+
+    PM = 'Lantern 1962 2160p UHD BluRay DD+ 5.1 DV HDR x265-GRP'
+    NEW = 'Lantern 1962 Hybrid 2160p UHD BluRay FLAC 1.0 DV HDR10+ x265-OTHER'
+    CLIENT = 'Lantern (1962) (2160p UHD BluRay x265 DV HDR DDP 5.1 English - Wisp GRP).mkv'
+
+    def test_the_clients_name_is_the_pms_release(self):
+        score, brk = score_release_match(self.PM, self.CLIENT)
+        self.assertEqual(score, 1.0)
+        self.assertEqual((brk['title'], brk['group']), ('same', 'same'))
+
+    def test_step_three_finds_and_preselects_it(self):
+        rows = [{'hash': 'a', 'name': self.CLIENT, 'tracker': 'arvel.test'},
+                # Another film, same year and same encoder: the metadata words
+                # are no longer shared title words.
+                {'hash': 'b', 'name': 'Quiet Harbour (1962) (2160p UHD BluRay x265 DV HDR DDP 5.1 English - Wisp GRP).mkv',
+                 'tracker': 'arvel.test'}]
+        auto, cands = rank_trumped_candidates(rows, self.PM, 'Arvel (API) (Prowlarr)', self.NEW)
+        self.assertEqual(auto and auto['hash'], 'a')
+        self.assertEqual([c['hash'] for c in cands], ['a'])
+
+    def test_the_group_is_the_last_word_after_the_dash(self):
+        self.assertEqual(_release_group_tag(self.CLIENT), 'grp')
+        self.assertEqual(_release_group_tag('Hollow Lantern (1962) (1080p WEB-DL H265 DDP 5.1 English - GRP)'), 'grp')
+        self.assertEqual(_release_group_tag('Hollow Lantern (1962) (1080p BluRay x265 10bit Wisp)'), '',
+                         'no dash in the block, no group')
+        self.assertEqual(_release_group_tag('Hollow Lantern (1962) (1080p BluRay x265 DDP 5.1 - English)'), 'english',
+                         'only quality words are refused')
+        self.assertEqual(_release_group_tag('Hollow Lantern (Director - Cut Edition)'), '',
+                         'a block with no resolution or source is not metadata')
+        self.assertEqual(app._display_group(self.CLIENT), 'GRP')
+
+    def test_the_block_ends_the_title(self):
+        def core(name):
+            return _release_match_features(name)['core']
+        self.assertEqual(core(self.CLIENT), {'lantern'})
+        self.assertEqual(core('Hollow Lantern (1962) (1080p WEBRip x265 10bit EAC3 2.0 - Wisp)[TAG].mkv'),
+                         {'hollow', 'lantern'}, 'a tag after the block is not a title word')
+        self.assertEqual(core('Hollow Lantern (1962) S02 (2160p WEB-DL H265 DDP 5.1 English - GRP) [REPACK]'),
+                         {'hollow', 'lantern'})
+        self.assertEqual(core('(500) Lanterns (1962) Theatrical (1080p BluRay x265 - Wisp GRP)'),
+                         {'500', 'lanterns', 'theatrical'}, 'a block with no metadata stays title')
+        self.assertEqual(core('[1080p] Hollow Lantern 1962'), {'hollow', 'lantern'},
+                         'a leading block is skipped, not the cut')
+        self.assertEqual(core('(Hollow Lantern 1962 1080p BluRay x265-GRP)'), {'hollow', 'lantern'},
+                         'a name that is all one block keeps its title')
+
+
 class NormalizeReleaseNameTests(unittest.TestCase):
     def test_normalization(self):
         self.assertEqual(_norm_release_name("Show.S01E01.WEB-DL"), "show s01e01 web-dl")

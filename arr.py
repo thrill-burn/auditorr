@@ -860,6 +860,17 @@ def _release_group_tag(name):
         tag = re.sub(r'[^a-z0-9]', '', lead.group(1).lower())
         if tag and not tag.isdigit() and tag not in _QUALITY_NOISE:
             return tag
+    # A trailing metadata block's last word after ` - ` (TR26):
+    # `Title (1950) (2160p UHD BluRay … English - Encoder GRP)`. Read from the
+    # tail below, the tag is `Encoder GRP)`, which holds a space and was refused.
+    tail = re.search(r'[(\[]([^()\[\]]*)[)\]]\s*$', s)
+    if tail and _META_MARK_RE.search(tail.group(1)):
+        parts = re.split(r'\s+-\s+', re.sub(r'[._]', ' ', tail.group(1)).strip())
+        words = parts[-1].split() if len(parts) > 1 else []
+        tag = re.sub(r'[^a-z0-9]', '', words[-1].lower()) if words else ''
+        if (tag and len(tag) <= 20 and not tag.isdigit() and tag not in _QUALITY_NOISE
+                and not _CORE_DROP_RE.match(tag)):
+            return tag
     if '-' not in s:
         return ''
     tag = s.rsplit('-', 1)[-1].strip()
@@ -1049,6 +1060,15 @@ _AUDIO_PHRASE_RE = re.compile(r'\b(?:dual|multi)[\s\-]*audio\b')
 _AKA_RE = re.compile(r'\baka\b')
 # A bracketed CRC32 — `[079DB0B4]`, the anime convention's file checksum.
 _CRC_TAG_RE = re.compile(r'\[[0-9a-f]{8}\]')
+# A bracketed block of release metadata (TR26): `(2160p UHD BluRay x265 DV HDR
+# DDP 5.1 English - Encoder GRP)`, `(BD 1080p Hi10 FLACx2)`. Some trackers name
+# a release `Title (Year) (…)`, writing in one block what a scene name spells
+# after its year. A block holding a resolution or a source is that; one holding
+# neither may be a title (`(500) Days of Summer`, an AKA in parentheses).
+_BRACKET_RE = re.compile(r'[(\[]([^()\[\]]*)[)\]]')
+_META_MARK_RE = re.compile(
+    r'(?i)\b(?:\d{3,4}[pi]|4k|uhd|blu[ -]?ray|bdrip|brrip|bdremux|remux'
+    r'|web[ -]?dl|webrip|hdtv|dvdrip)\b')
 
 
 def _title_core_tokens(norm, group=''):
@@ -1074,7 +1094,25 @@ def _title_core_tokens(norm, group=''):
     candidate's side has its own junk: Radarr's listing of that release,
     `[Kametsu] Late Summer (1991) (BD 1080p Hi10 FLACx2) [079DB0B4].mkv`,
     carried a checksum and `flacx2` as title words.
+
+    **A bracketed metadata block ends the title** (TR26). `Lantern (1962)
+    (2160p UHD BluRay x265 DV HDR DDP 5.1 English - Wisp GRP)` kept
+    `english`, `wisp` and `grp`, so the PM's scene-style name shared 1 of 4
+    words, under the gate, and step 3 found no torrent. What follows the block
+    is metadata too (`…- JBENT)[TAoE]`'s group, a checksum, `[REPACK]`). The
+    cut is at the first such block with a title before it, so a leading
+    `[1080p]` is skipped, and a name with none keeps the whole-name reading.
     """
+    for m in _BRACKET_RE.finditer(norm):
+        if _META_MARK_RE.search(m.group(1)):
+            out = _core_words(norm[:m.start()], group)
+            if out:
+                return out
+    return _core_words(norm, group)
+
+
+def _core_words(norm, group):
+    """`_title_core_tokens` over one spelling of the name — see there."""
     out = set()
     for raw in re.split(r'[\s\-]+', _CRC_TAG_RE.sub(' ', _AUDIO_PHRASE_RE.sub(' ', norm))):
         tok = re.sub(r'\W+', '', raw)   # director's → directors, hdr10+ → hdr10
