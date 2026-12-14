@@ -1,0 +1,168 @@
+"""Plex, for Prune (PRUNE P6): what's in the library, and (without Tautulli) who watched it.
+
+Asked for little: each movie's files and labels, each show's folders and labels,
+the server's accounts, and its own history. **Episodes are never listed**: a
+play carries its show's key and its season index, which is all a season unit
+needs.
+
+Every answer is JSON (`Accept: application/json`) and every listing is paged
+with `X-Plex-Container-Start`/`-Size`, so a large library is many small answers.
+No address or token is ever logged: a failure logs its exception's type.
+"""
+
+import logging
+
+import requests
+
+log = logging.getLogger(__name__)
+
+PAGE = 500
+TIMEOUT = 30
+_HEADERS = {
+    'Accept': 'application/json',
+    'X-Plex-Product': 'auditorr',
+    'X-Plex-Client-Identifier': 'auditorr-prune',
+}
+
+
+class PlexError(Exception):
+    """Plex couldn't be asked, or answered something that isn't Plex."""
+
+
+def _base(cfg):
+    base = str(cfg.get('PLEX_URL') or '').strip().rstrip('/')
+    if not base:
+        raise PlexError('Plex is not configured')
+    return base
+
+
+def _get(cfg, path, params=None, start=None, size=None, session=None):
+    headers = dict(_HEADERS, **{'X-Plex-Token': str(cfg.get('PLEX_TOKEN') or '')})
+    if start is not None:
+        headers['X-Plex-Container-Start'] = str(start)
+        headers['X-Plex-Container-Size'] = str(size or PAGE)
+    getter = (session or requests).get
+    try:
+        r = getter(_base(cfg) + path, params=params or {}, headers=headers, timeout=TIMEOUT)
+    except requests.RequestException as e:
+        raise PlexError(f'Could not reach Plex ({type(e).__name__})') from e
+    if r.status_code == 401:
+        raise PlexError('Plex refused the token (401)')
+    if r.status_code >= 400:
+        raise PlexError(f'Plex answered HTTP {r.status_code}')
+    try:
+        body = r.json()
+    except ValueError as e:
+        raise PlexError('Plex answered something that is not JSON') from e
+    mc = body.get('MediaContainer') if isinstance(body, dict) else None
+    if not isinstance(mc, dict):
+        raise PlexError('Plex answered without a MediaContainer')
+    return mc
+
+
+def _paged(cfg, path, key, params=None, progress=None, session=None):
+    """Every item of a paged listing. `key` is the MediaContainer list
+    (`Metadata`, `Directory`, `Account`)."""
+    out = []
+    start = 0
+    while True:
+        mc = _get(cfg, path, params, start=start, size=PAGE, session=session)
+        items = mc.get(key) or []
+        out.extend(items)
+        total = mc.get('totalSize')
+        if progress:
+            progress(len(out), total)
+        if not items or len(items) < PAGE or (isinstance(total, int) and len(out) >= total):
+            return out
+        start += len(items)
+
+
+def server_name(cfg, session=None):
+    mc = _get(cfg, '/', session=session)
+    return mc.get('friendlyName') or ''
+
+
+def sections(cfg, session=None):
+    """`[{key, type, title, locations}]` for the movie and show sections."""
+    mc = _get(cfg, '/library/sections', session=session)
+    out = []
+    for d in mc.get('Directory') or []:
+        if d.get('type') in ('movie', 'show'):
+            out.append({'key': str(d.get('key')), 'type': d.get('type'),
+                        'title': d.get('title') or '',
+                        'locations': [loc.get('path') for loc in d.get('Location') or []
+                                      if loc.get('path')]})
+    return out
+
+
+def _labels(item):
+    return [str(t.get('tag')) for t in item.get('Label') or [] if t.get('tag')]
+
+
+def movies(cfg, section_key, progress=None, session=None):
+    """`[{key, files, labels, added}]` for a movie section."""
+    out = []
+    for m in _paged(cfg, f'/library/sections/{section_key}/all', 'Metadata',
+                    params={'type': 1}, progress=progress, session=session):
+        files = [p.get('file') for media in m.get('Media') or []
+                 for p in media.get('Part') or [] if p.get('file')]
+        out.append({'key': str(m.get('ratingKey')), 'files': files, 'labels': _labels(m),
+                    'added': m.get('addedAt')})
+    return out
+
+
+def shows(cfg, section_key, progress=None, session=None):
+    """`[{key, folders, labels, added}]` for a show section."""
+    out = []
+    for s in _paged(cfg, f'/library/sections/{section_key}/all', 'Metadata',
+                    params={'type': 2}, progress=progress, session=session):
+        out.append({'key': str(s.get('ratingKey')),
+                    'folders': [loc.get('path') for loc in s.get('Location') or []
+                                if loc.get('path')],
+                    'labels': _labels(s), 'added': s.get('addedAt')})
+    return out
+
+
+def accounts(cfg, session=None):
+    """`[{id, name}]`: the server's accounts. Ids are Plex's own (the owner is 1)."""
+    mc = _get(cfg, '/accounts', session=session)
+    out = []
+    for a in mc.get('Account') or []:
+        if a.get('id') is None:
+            continue
+        out.append({'id': str(a.get('id')), 'name': a.get('name') or ''})
+    return out
+
+
+def _rating_key(text):
+    """`/library/metadata/123` (or `123`) as `'123'`."""
+    text = str(text or '')
+    return text.rsplit('/', 1)[-1] if text else ''
+
+
+def history(cfg, progress=None, session=None):
+    """Every completed view Plex recorded, as plays (see `watch.Play`).
+
+    Plex's history lists finished views only, so each is 100%; the page says
+    *Abandoned* and *In progress* need Tautulli.
+    """
+    out = []
+    for h in _paged(cfg, '/status/sessions/history/all', 'Metadata',
+                    params={'sort': 'viewedAt:desc'}, progress=progress, session=session):
+        kind = h.get('type')
+        if kind not in ('movie', 'episode'):
+            continue
+        at = h.get('viewedAt')
+        if not isinstance(at, (int, float)):
+            continue
+        out.append({
+            'kind':    kind,
+            'key':     _rating_key(h.get('ratingKey') or h.get('key')),
+            'show':    _rating_key(h.get('grandparentKey')) if kind == 'episode' else '',
+            'season':  h.get('parentIndex') if kind == 'episode' else None,
+            'episode': h.get('index') if kind == 'episode' else None,
+            'at':      int(at),
+            'pct':     100,
+            'user':    str(h.get('accountID')) if h.get('accountID') is not None else '',
+        })
+    return out

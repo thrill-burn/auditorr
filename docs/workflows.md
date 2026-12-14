@@ -4,7 +4,8 @@ The dashboard tells you what's wrong. Workflows fix it.
 
 Four of them correspond directly to the four dashboard cards, in the same order
 and the same colors. The fifth, Trumped, has no card — it starts from a tracker
-PM rather than from an audit finding.
+PM rather than from an audit finding. The sixth, Prune, has none either: it
+starts from a disk that's filling up, and reads your watch history from Plex.
 
 | Workflow | Targets | Ends with |
 | --- | --- | --- |
@@ -13,6 +14,7 @@ PM rather than from an audit finding.
 | [Triage](#triage) | Torrents that are in some kind of trouble | An import, an exclusion, or a client delete |
 | [Dedupe](#dedupe) | The same bytes stored twice | A script that replaces copies with hardlinks |
 | [Trumped](#trumped) | A trumped release and its cross-seeds | The old group gone, the replacement grabbed |
+| [Prune](#prune) | Titles that take space and aren't watched or earning | A ranked list (it doesn't delete yet) |
 
 Nothing here acts on its own. Every workflow ends with either a script you read
 before running, or a confirmed action on selections you made.
@@ -1050,6 +1052,79 @@ auditorr never contacts your tracker. Group resolution and deletion happen
 through your torrent client; search and grab happen through Sonarr/Radarr.
 
 ---
+
+## Prune
+
+**Which titles are safest to delete when the disk fills.** Prune lists the
+movies and seasons that take the most space for the least use: not watched by
+the people you count, not earning upload on the trackers you count, and past
+every tracker's minimum seed time. It reads plays from Plex, and from Tautulli
+if you use it, so it needs a [Media Server](configuration.md#media-server-prune)
+set up in Settings. It's off until then.
+
+**This first version only lists.** Nothing on the page deletes yet: check its
+ranking against what you know of your library first.
+
+### What a row is
+
+A row is a Radarr movie or one Sonarr season, **with every torrent holding its
+files**. On a hardlinked library the torrent and the library share one copy, so
+deleting only the library file, or only the torrent, frees nothing. A pack
+holding three seasons makes the three seasons one row, and a cross-seed of the
+same files on another tracker goes with them. The size on the right is what
+deleting the row would actually free; a file another link outside the row keeps
+(a second copy elsewhere, a torrent of something else) is left out of it and
+said under the row.
+
+### The three piles
+
+- **Candidates**, ranked. Each says why it's here: *Done* (finished, not
+  played again in 6 months), *Abandoned* (started, not finished, untouched for
+  3 months) or *Shelf* (never played, added over 60 days ago).
+- **Protected**, each with its reason, never ranked:
+  - *Kept*: a Plex label or a Sonarr/Radarr tag you chose (`keep` by default).
+  - *Regular*: finished plays spread over weeks, the latest in the last 6
+    months (a kids' show, a sitcom on in the background).
+  - *Seasonal*: the same film or episode watched again at the same time of
+    year, a year or more apart (a Christmas film), until it's skipped two years
+    running.
+  - *In progress*, *Watched recently*, *Up next* (an unplayed later season of
+    a show someone has played in the last 30 days) and *New* (added in the
+    last 60 days).
+  - *Seed time owed*: a tracker's minimum seed time, set per tracker in
+    Settings, isn't met yet.
+  - *Last seeders*: two seeders or fewer, counting you, so deleting it could
+    leave the torrent with no seeders at all. *Thresholds* changes the number,
+    and 0 turns it off.
+- **Unknown**: Plex couldn't place the title, or the watch history couldn't
+  be read. A title Prune can't read plays for is **never** a candidate:
+  "couldn't tell" is not "never watched". If a title you know is in Plex lands
+  here, check the Plex paths in Settings; the *Test* button there lists each
+  Plex library folder and whether auditorr can see it.
+
+### Ranking
+
+*Rank by* weighs four things against each other: the space a row frees, how
+little it's watched, how little it uploaded in the window you pick, and how
+long it's been in the library.
+
+| Preset | Puts first |
+| --- | --- |
+| **Watched & done** (default) | What nobody watches any more |
+| **Seed-first** | What isn't earning; anything uploading stays down the list |
+| **Space saver** | The biggest, with watching and upload still counted |
+| **Custom** | Your own weight for each, Off to High |
+
+Upload is counted only on the trackers whose upload you count (Settings →
+Media Server), over 7, 30, 90, 180 or 365 days. auditorr starts recording each
+torrent's upload the first scan after you set up Plex, so until it has a
+window's worth the row says *since* that day instead of the window.
+
+**Goal**: type how much space you need, and a line in the ranking marks where
+the titles above it reach it. Nothing is selected for you. *Thresholds* holds
+the day and month counts the piles use.
+
+Your ranking choices are kept in your browser.
 
 ## Deleting torrents safely
 

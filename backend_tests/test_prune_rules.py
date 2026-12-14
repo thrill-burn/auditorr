@@ -1,0 +1,292 @@
+"""Prune's page rules (`frontend/src/components/workflows/pruneRules.js`), under node.
+
+The page classifies each unit's watch history, gates each group, and ranks the
+candidates (PRUNE §4, P8). All of it is pure, so it's held here against a
+payload holding one unit of each class. A machine without node skips; CI
+without it fails, as the Rounds and library map rules do.
+"""
+
+import json
+import os
+import shutil
+import subprocess
+import unittest
+from datetime import date
+from pathlib import Path
+
+RULES = os.path.join(os.path.dirname(os.path.dirname(__file__)),
+                     'frontend', 'src', 'components', 'workflows', 'pruneRules.js')
+GB = 1024 ** 3
+TODAY = (date(2026, 12, 13) - date(1970, 1, 1)).days
+DAY = 86400
+
+
+def _day(d):
+    return (d - date(1970, 1, 1)).days
+
+
+def movie(arr_id, plays=(), added_days_ago=500, in_plex=True, kept=None, bytes_=10 * GB,
+          held=0, copies=0):
+    return {'service': 'radarr', 'connection_id': 'radarr', 'arr_id': arr_id, 'season': None,
+            'title': f'Film {arr_id}', 'year': 2000 + arr_id, 'bytes': bytes_, 'files': 1,
+            'held': held, 'seeded': 0, 'copies': copies,
+            'added': (TODAY - added_days_ago) * DAY if added_days_ago is not None else None,
+            'in_plex': in_plex, 'kept': kept, 'plays': [list(p) for p in plays]}
+
+
+def season(series, n, plays=(), files=3, added_days_ago=500, bytes_=5 * GB):
+    return {'service': 'sonarr', 'connection_id': 'sonarr', 'arr_id': series, 'season': n,
+            'title': f'Show {series}', 'year': 2010, 'bytes': bytes_, 'files': files, 'held': 0,
+            'seeded': 0, 'copies': 0, 'added': (TODAY - added_days_ago) * DAY, 'in_plex': True,
+            'kept': None, 'plays': [list(p) for p in plays]}
+
+
+def reg(tracker='a.example', up90=0, seeding_days=400, seeders=10, **kw):
+    return {'tracker': tracker, 'state': 'uploading', 'uploaded': up90,
+            'seeding_time': seeding_days * DAY, 'added_on': 1, 'last_activity': 1,
+            'seeders': seeders, 'up': [0, 0, up90, up90, up90], **kw}
+
+
+UNITS = [
+    movie(0, in_plex=False),                                               # 0 unknown
+    movie(1, kept='label'),                                                # 1 kept
+    movie(2, plays=[(_day(date(2023, 12, 20)), 100, None),
+                    (_day(date(2024, 12, 24)), 95, None)]),                # 2 seasonal
+    movie(3, plays=[(TODAY - 100, 100, None), (TODAY - 20, 100, None)]),   # 3 regular
+    movie(4, plays=[(TODAY - 5, 40, None)]),                               # 4 in progress
+    movie(5, plays=[(TODAY - 30, 100, None)]),                             # 5 recent
+    season(7, 2),                                                          # 6 up next
+    season(7, 1, plays=[(TODAY - 3, 100, 1)]),                             # 7 in progress
+    movie(8, added_days_ago=10),                                           # 8 new
+    movie(9, plays=[(TODAY - 400, 100, None)], bytes_=40 * GB),            # 9 done
+    movie(10, plays=[(TODAY - 200, 30, None)], bytes_=8 * GB),             # 10 abandoned
+    movie(11, added_days_ago=900, bytes_=20 * GB),                         # 11 shelf
+    movie(12, added_days_ago=900),                                         # 12 shelf, H&R
+    movie(13, added_days_ago=900),                                         # 13 shelf, last seeder
+    season(14, 1, plays=[(TODAY - 500, 100, e) for e in (1, 2, 3)]),       # 14 done
+    season(14, 2, added_days_ago=700),                                     # 15 shelf
+    season(16, 1, plays=[(TODAY - 500, 100, e) for e in (1, 2, 3)]),       # 16 done
+    season(16, 2, plays=[(TODAY - 2, 50, 1)]),                             # 17 in progress
+    movie(18, added_days_ago=None),                                        # 18 age unknown
+    movie(19, added_days_ago=900, bytes_=30 * GB, held=10 * GB, copies=2), # 19 shelf, held
+]
+GROUPS = [
+    {'units': [0], 'extra': 0, 'regs': []},
+    {'units': [1], 'extra': 0, 'regs': []},
+    {'units': [2], 'extra': 0, 'regs': []},
+    {'units': [3], 'extra': 0, 'regs': []},
+    {'units': [4], 'extra': 0, 'regs': []},
+    {'units': [5], 'extra': 0, 'regs': []},
+    {'units': [6, 7], 'extra': 0, 'regs': []},
+    {'units': [8], 'extra': 0, 'regs': []},
+    {'units': [9], 'extra': 2 * GB, 'regs': [reg(up90=60 * GB), reg('u.example', up90=500 * GB)]},
+    {'units': [10], 'extra': 0, 'regs': [reg(up90=0)]},
+    {'units': [11], 'extra': 0, 'regs': [reg(up90=0), {'tracker': 'a.example', 'gone': True}]},
+    {'units': [12], 'extra': 0, 'regs': [reg('h.example', seeding_days=5)]},
+    {'units': [13], 'extra': 0, 'regs': [reg(seeders=1)]},
+    {'units': [14, 15], 'extra': 0, 'regs': [reg(up90=0)]},
+    {'units': [16, 17], 'extra': 0, 'regs': []},
+    {'units': [18], 'extra': 0, 'regs': []},
+    {'units': [19], 'extra': 0, 'regs': []},
+]
+# Seasonal needs the same thing finished again a year or more later, near the
+# same time of year, and lapses after two years with no return.
+SEASON_CASES = [
+    # A season binged across New Year: two episodes, six days apart.
+    season(30, 1, plays=[(_day(date(2025, 12, 28)), 100, 1), (_day(date(2026, 1, 3)), 100, 2)]),
+    # A season watched once, an episode a month for a year.
+    season(31, 1, files=12, plays=[(_day(date(2025, 1, 10)) + 30 * i, 100, i + 1) for i in range(12)]),
+    # A Christmas episode, watched again the next December.
+    season(32, 1, plays=[(_day(date(2024, 12, 20)), 100, 5), (_day(date(2025, 12, 22)), 100, 5)]),
+    # A film two Christmases apart.
+    movie(33, plays=[(_day(date(2023, 12, 20)), 100, None), (_day(date(2025, 12, 21)), 100, None)]),
+    # A Christmas film last watched three Christmases ago.
+    movie(34, plays=[(_day(date(2021, 12, 24)), 100, None), (_day(date(2022, 12, 24)), 100, None),
+                     (_day(date(2023, 12, 20)), 100, None)]),
+    # A season's plays with no episode number can't say what came back.
+    season(35, 1, plays=[(_day(date(2024, 12, 20)), 100, None), (_day(date(2025, 12, 22)), 100, None)]),
+]
+PAYLOAD = {
+    'today': TODAY, 'units': UNITS, 'groups': GROUPS,
+    'torrents': {'ok': True},
+    'uploads': {'first_day': '2026-11-01', 'windows': [7, 30, 90, 180, 365]},
+    'tracker_rules': {'h.example': {'min_seed_days': 14, 'counts': True},
+                      'u.example': {'min_seed_days': 0, 'counts': False}},
+    'season_cases': SEASON_CASES,
+}
+
+SCRIPT = r"""
+const R = await import(process.argv[1])
+let s = ''
+for await (const c of process.stdin) s += c
+const { payload } = JSON.parse(s)
+const prefs = R.normalizePrefs(null)
+const groups = R.buildGroups(payload, prefs)
+const ctx = { today: payload.today, prefs, recentSeasons: new Map([['sonarr|7', [1]]]) }
+const strip = g => ({ id: g.id, pile: g.pile, cls: g.cls, title: g.title, sub: g.sub, freed: g.freed,
+  reasons: g.reasons, gate: g.gate, yieldBytes: g.yieldBytes, yieldSince: g.yieldSince, score: g.score,
+  ageDays: g.ageDays, uncounted: g.uncounted, gone: g.gone, live: g.live, copies: g.copies,
+  held: g.held })
+const rank = ps => R.rankCandidates(R.buildGroups(payload, ps)).map(g => g.id)
+const offline = R.buildGroups({ ...payload, torrents: { ok: false } }, prefs)
+// A show watched all year for five years: 1,825 completed plays.
+const busy = { ...payload.units[3], plays: Array.from({ length: 1825 }, (_, i) => [payload.today - i, 100, null]) }
+const t0 = Date.now()
+const busyCls = R.classifyUnit(busy, ctx)
+const busyMs = Date.now() - t0
+const thrower = { getItem() { throw new Error('blocked') }, setItem() { throw new Error('blocked') } }
+const store = { v: null, getItem() { return this.v }, setItem(k, v) { this.v = v } }
+R.writePrefs(store, R.withWeight(prefs, 'yield', 0))
+console.log(JSON.stringify({
+  classes: payload.units.map(u => R.classifyUnit(u, ctx)),
+  groups: groups.map(strip),
+  ranked: R.rankCandidates(groups).map(g => g.id),
+  rankSpace: rank(R.withPreset(prefs, 'space')),
+  rankSeed: rank(R.withPreset(prefs, 'seed')),
+  rankSize: rank(['watch', 'yield', 'age'].reduce((p, k) => R.withWeight(p, k, 0), R.withWeight(prefs, 'size', 3))),
+  goal: R.goalCut(R.rankCandidates(groups), 45 * 1024 ** 3),
+  goalShort: R.goalCut(R.rankCandidates(groups), 10 * 1024 ** 4),
+  goalNone: R.goalCut(R.rankCandidates(groups), 0),
+  offline: offline.map(g => [g.id, g.pile, g.reasons.map(r => r.kind), g.gate]),
+  seasonCases: payload.season_cases.map(u => R.classifyUnit(u, ctx)),
+  gates: R.GATES,
+  busy: [busyCls.cls, busyMs],
+  prefs: [R.normalizePrefs({ version: 1, preset: 'custom', weights: { size: 3, watch: 0, yield: 9, age: 'x' }, window: 45, newDays: -1, doneMonths: 12 }),
+          R.normalizePrefs({ version: 0, preset: 'space' }),
+          R.normalizePrefs({ version: 1, preset: 'seed', weights: { size: 0 } }),
+          R.readPrefs(thrower), R.readPrefs(store)],
+  wrote: (() => { R.writePrefs(thrower, prefs); return 'ok' })(),
+  seasons: [R.seasonLabel([1, 2, 3]), R.seasonLabel([0, 1, 2, 5]), R.seasonLabel([3]), R.seasonLabel([])],
+  ago: [R.agoText(100, 100), R.agoText(100, 90), R.agoText(400, 100), R.agoText(1000, 100), R.agoText(3000, 100), R.agoText(1, null)],
+  days: [R.dayText(R.isoDay('2026-11-01'), payload.today), R.dayText(R.isoDay('2025-02-03'), payload.today)],
+}))
+"""
+
+
+class PruneRulesTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        node = shutil.which('node')
+        if not node:
+            if os.environ.get('CI'):
+                raise AssertionError('node is needed to run the Prune rules and is on GitHub runners')
+            raise unittest.SkipTest('node is not installed')
+        out = subprocess.run([node, '--input-type=module', '-e', SCRIPT, Path(RULES).as_uri()],
+                             input=json.dumps({'payload': PAYLOAD}),
+                             capture_output=True, text=True, encoding='utf-8', timeout=60)
+        if out.returncode != 0:
+            raise AssertionError(out.stderr)
+        cls.got = json.loads(out.stdout.strip().splitlines()[-1])
+        cls.g = {g['id']: g for g in cls.got['groups']}
+
+    def test_each_unit_gets_its_class(self):
+        classes = [c['cls'] for c in self.got['classes']]
+        self.assertEqual(classes, [
+            'unknown', 'kept', 'seasonal', 'regular', 'inprogress', 'recent', 'upnext',
+            'inprogress', 'new', 'done', 'abandoned', 'shelf', 'shelf', 'shelf', 'done', 'shelf',
+            'done', 'inprogress', 'new', 'shelf'])
+        self.assertEqual(self.got['classes'][2]['note'], 'December')
+        self.assertEqual(self.got['classes'][18]['note'], 'age_unknown')
+        self.assertEqual(self.got['classes'][0]['note'], 'not_in_plex')
+
+    def test_unknown_is_its_own_pile_and_never_a_candidate(self):
+        self.assertEqual(self.g[0]['pile'], 'unknown')
+
+    def test_a_group_is_a_candidate_only_when_every_unit_is(self):
+        self.assertEqual(self.g[13]['pile'], 'candidate')
+        self.assertEqual(self.g[13]['sub'], 'S01–S02')
+        self.assertEqual(self.g[14]['pile'], 'protected')
+        self.assertEqual(self.g[14]['cls'], 'inprogress')
+        self.assertEqual(self.g[6]['pile'], 'protected')
+
+    def test_the_gates_protect_and_say_why(self):
+        self.assertEqual(self.g[11]['pile'], 'protected')
+        self.assertEqual(self.g[11]['reasons'],
+                         [{'kind': 'hnr', 'tracker': 'h.example', 'days': 5, 'min': 14}])
+        self.assertEqual(self.g[12]['reasons'],
+                         [{'kind': 'seeders', 'tracker': 'a.example', 'seeders': 1}])
+
+    def test_a_group_held_only_by_a_gate_names_it(self):
+        self.assertEqual(self.g[11]['gate'], 'hnr')
+        self.assertEqual(self.g[12]['gate'], 'seeders')
+        self.assertEqual(self.g[11]['cls'], 'shelf', 'the watch class is still worked out')
+        self.assertIsNone(self.g[6]['gate'], 'a title protects it, not a gate')
+        self.assertIsNone(self.g[8]['gate'])
+        self.assertEqual(set(self.got['gates']), {'client', 'hnr', 'seeders'})
+
+    def test_seasonal_is_a_rewatch_at_the_same_time_of_year(self):
+        got = [(c['cls'], c['note']) for c in self.got['seasonCases']]
+        self.assertEqual(got[0][0], 'abandoned', 'a binge over New Year is one watch')
+        self.assertEqual(got[1][0], 'done', 'one slow watch-through, finished a year ago')
+        self.assertEqual(got[2], ('seasonal', 'December'))
+        self.assertEqual(got[3], ('seasonal', 'December'))
+        self.assertEqual(got[4][0], 'done', 'no return for three years')
+        self.assertNotEqual(got[5][0], 'seasonal', 'no episode number, nothing to match')
+
+    def test_a_client_that_did_not_answer_protects_every_group_with_a_torrent(self):
+        offline = {gid: (pile, kinds, gate) for gid, pile, kinds, gate in self.got['offline']}
+        self.assertEqual(offline[9], ('protected', ['client'], 'client'))
+        self.assertEqual(offline[16][0], 'candidate', 'no torrent: nothing to check')
+
+    def test_freed_is_the_library_less_what_is_held_and_the_torrents_own(self):
+        self.assertEqual(self.g[8]['freed'], 42 * GB)
+        self.assertEqual(self.g[16]['freed'], 20 * GB)
+        self.assertEqual(self.g[16]['held'], 10 * GB)
+        self.assertEqual(self.g[16]['copies'], 2)
+
+    def test_yield_counts_the_trackers_that_count_and_says_since_when(self):
+        g = self.g[8]
+        self.assertEqual(g['yieldBytes'], 60 * GB)
+        self.assertEqual(g['uncounted'], ['u.example'])
+        self.assertEqual(g['yieldSince'], (date(2026, 11, 1) - date(1970, 1, 1)).days)
+        self.assertEqual(self.g[10]['gone'], 1)
+        self.assertEqual(self.g[10]['live'], 1)
+
+    def test_age_falls_back_to_the_torrent_and_none_reads_none(self):
+        self.assertIsNone(self.g[15]['ageDays'])
+        self.assertEqual(self.g[8]['ageDays'], 500)
+
+    def test_the_presets_rank_differently(self):
+        cands = {8, 9, 10, 13, 16}
+        for key in ('ranked', 'rankSpace', 'rankSeed', 'rankSize'):
+            self.assertEqual(set(self.got[key]), cands, key)
+        # Size alone leads with the biggest. Seed-first puts the one earning
+        # last; Space saver weighs its size against that and ranks it higher.
+        self.assertEqual(self.got['rankSize'][0], 8)
+        self.assertEqual(self.got['rankSeed'][-1], 8)
+        self.assertLess(self.got['rankSpace'].index(8), self.got['rankSeed'].index(8))
+        self.assertTrue(all(self.g[i]['score'] is not None for i in cands))
+        self.assertTrue(all(self.g[i]['score'] is None for i in set(self.g) - cands))
+
+    def test_goal_mode_cuts_the_ranking_where_it_reaches_the_goal(self):
+        goal = self.got['goal']
+        self.assertTrue(goal['reached'])
+        self.assertGreaterEqual(goal['freed'], 45 * GB)
+        self.assertFalse(self.got['goalShort']['reached'])
+        self.assertEqual(self.got['goalShort']['count'], 5)
+        self.assertIsNone(self.got['goalNone'])
+
+    def test_a_show_watched_all_year_classifies_at_once(self):
+        cls, ms = self.got['busy']
+        self.assertEqual(cls, 'regular')
+        self.assertLess(ms, 200)
+
+    def test_prefs_fall_back_one_key_at_a_time(self):
+        custom, old, seed, blocked, stored = self.got['prefs']
+        self.assertEqual(custom['preset'], 'custom')
+        self.assertEqual(custom['weights'], {'size': 3, 'watch': 0, 'yield': 1, 'age': 1})
+        self.assertEqual(custom['window'], 90)
+        self.assertEqual(custom['newDays'], 60)
+        self.assertEqual(custom['doneMonths'], 12)
+        self.assertEqual(old['preset'], 'watched', 'another version is not read')
+        self.assertEqual(seed['weights'], {'size': 1, 'watch': 1, 'yield': 3, 'age': 0},
+                         "a preset's weights are the preset's")
+        self.assertEqual(blocked['preset'], 'watched')
+        self.assertEqual(stored['preset'], 'custom')
+        self.assertEqual(stored['weights']['yield'], 0)
+        self.assertEqual(self.got['wrote'], 'ok')
+
+    def test_labels(self):
+        self.assertEqual(self.got['seasons'], ['S01–S03', 'Specials, S01–S02, S05', 'S03', ''])
+        self.assertEqual(self.got['ago'], ['today', '10d', '9mo', '2y', '7y', None])
+        self.assertEqual(self.got['days'], ['Nov 1', 'Feb 3, 2025'])

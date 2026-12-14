@@ -599,6 +599,15 @@ def _sanitized_config(cfg):
             {'service': str(c.get('service', '')), 'api_key_set': bool(c.get('api_key'))}
             for c in arr_conns if isinstance(c, dict)
         ],
+        # Prune's media server (PRUNE). Booleans and counts only: the accounts
+        # picked are people, and the tracker rules name private trackers.
+        'plex_configured':      bool(cfg.get('PLEX_URL')),
+        'plex_token_set':       bool(cfg.get('PLEX_TOKEN')),
+        'tautulli_configured':  bool(cfg.get('TAUTULLI_URL')),
+        'tautulli_api_key_set': bool(cfg.get('TAUTULLI_API_KEY')),
+        'prune_watch_users_picked': (len(cfg['PRUNE_WATCH_USERS'])
+                                     if isinstance(cfg.get('PRUNE_WATCH_USERS'), list) else None),
+        'prune_tracker_rules':  len(cfg.get('PRUNE_TRACKER_RULES') or {}),
     }
 
 
@@ -609,7 +618,8 @@ def _sanitized_config(cfg):
 # skips the sanitizer, or an error spelling a host no rule above knows, still
 # can't carry one.
 _ADDRESS_KEYS = ('QB_HOST', 'QUI_HOST', 'QB_EXTERNAL_URL', 'QUI_EXTERNAL_URL',
-                 'SONARR_URL', 'RADARR_URL', 'SONARR_EXTERNAL_URL', 'RADARR_EXTERNAL_URL')
+                 'SONARR_URL', 'RADARR_URL', 'SONARR_EXTERNAL_URL', 'RADARR_EXTERNAL_URL',
+                 'PLEX_URL', 'TAUTULLI_URL')
 
 
 def _configured_hosts(cfg):

@@ -50,17 +50,19 @@ def _read_save_scope(qbt, remote_path, local_path, save_scope):
     save_scope['dirs'].update(remap_path(d, remote_path, local_path) for d in dirs)
 
 
-def fetch_file_map(cfg, unresolved_roots=None, fallback_roots=None, save_scope=None):
+def fetch_file_map(cfg, unresolved_roots=None, fallback_roots=None, save_scope=None,
+                   claims=None):
     socket.setdefaulttimeout(30)
     try:
-        return _fetch_inner(cfg, unresolved_roots, fallback_roots, save_scope)
+        return _fetch_inner(cfg, unresolved_roots, fallback_roots, save_scope, claims)
     except (qbittorrentapi.LoginFailed, qbittorrentapi.APIConnectionError) as e:
         raise SourceConnectionError(f"qBittorrent error: {e}") from e
     finally:
         socket.setdefaulttimeout(None)
 
 
-def _fetch_inner(cfg, unresolved_roots=None, fallback_roots=None, save_scope=None):
+def _fetch_inner(cfg, unresolved_roots=None, fallback_roots=None, save_scope=None,
+                 claims=None):
     if save_scope is not None:
         save_scope.setdefault('dirs', set())
         save_scope.setdefault('unknown', False)
@@ -194,6 +196,8 @@ def _fetch_inner(cfg, unresolved_roots=None, fallback_roots=None, save_scope=Non
             report['tracker_failures'] += 1
             hosts = ['Unknown']
         tally.add(torrent.hash, hosts, health_map.get(torrent.hash))
+        if claims is not None:
+            claims.add(torrent.hash, torrent.uploaded, hosts)
         seed_secs = int(getattr(torrent, 'seeding_time', 0) or 0)
         if seed_secs > 0:
             seed_byte_secs += (torrent.size or 0) * seed_secs
@@ -267,6 +271,10 @@ def _fetch_inner(cfg, unresolved_roots=None, fallback_roots=None, save_scope=Non
                     "tracker_health": health,
                     "tracker_msg": health_msg,
                 }
+            elif claims is not None:
+                # A second registration claims this path: a cross-seed sharing
+                # it, which the merge below keeps only one hash of (PRUNE P4).
+                claims.union(entry["hash"], t_hash)
             entry["trackers"].update(hosts)
             # Sparse, and sticky in the cautious direction. Absence means
             # complete (the overwhelming majority), so the flag costs memory
@@ -429,7 +437,9 @@ def list_torrents(cfg):
 
     Returns ([rows], report) where a row is {'reg', 'hash', 'name', 'size',
     'save_path', 'content_path', 'progress', 'completion_on', 'tracker',
-    'category', 'instance_id', 'instance_name'} — size is the torrent's payload size, so
+    'category', 'instance_id', 'instance_name', 'state', 'uploaded',
+    'seeding_time', 'added_on', 'last_activity', 'num_complete'} (the last six
+    are Prune's) — size is the torrent's payload size, so
     cross-seeds of the same content report identical values (the Trumped
     workflow's sibling pre-filter). `save_path` and `content_path` are the
     client's own, unremapped. The last three fields are what Cleanup's live
@@ -471,6 +481,15 @@ def list_torrents(cfg):
                 'category':      getattr(t, 'category', '') or '',
                 'instance_id':   None,
                 'instance_name': None,
+                # Prune's per-torrent figures (PRUNE §4), off this same call.
+                # `num_complete` is the swarm's seeders as the tracker reports
+                # them; None, not 0, where the client gave nothing.
+                'state':         getattr(t, 'state', '') or '',
+                'uploaded':      getattr(t, 'uploaded', None),
+                'seeding_time':  getattr(t, 'seeding_time', None),
+                'added_on':      getattr(t, 'added_on', None),
+                'last_activity': getattr(t, 'last_activity', None),
+                'num_complete':  getattr(t, 'num_complete', None),
             })
         report = new_source_report('qbit')
         report['torrent_count']     = len(rows)

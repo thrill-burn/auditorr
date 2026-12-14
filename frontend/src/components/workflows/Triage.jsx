@@ -124,6 +124,12 @@ function qualityBucket(item) {
   return item.library?.quality_cmp || 'unknown'
 }
 
+// The library file qualities a row is compared with. T21 — a pack's episodes can
+// sit against library files of different qualities, and each one is named.
+function libQualitiesOf(lib) {
+  return lib ? (lib.qualities || (lib.quality_name ? [lib.quality_name] : [])) : []
+}
+
 // Default delete scope: a superseded torrent whose library copy is the better
 // one is dead weight → remove the whole cross-seed group. Everything else
 // defaults to the single recorded torrent — and so does a row that is itself
@@ -419,7 +425,7 @@ function SeasonSwitchRow({ season: s, lead, clientName, onReplace, onFind }) {
   const item = s.lead
   const lib = item.library || {}
   const sNum = `S${String(item.parsed?.season).padStart(2, '0')}`
-  const libQualities = lib.qualities || (lib.quality_name ? [lib.quality_name] : [])
+  const libQualities = libQualitiesOf(lib)
   const dead = s.dead.length
   const others = s.packs.length - 1
   return (
@@ -497,8 +503,42 @@ function triageRowFor(qItem, items) {
   return items.find(i => i.hash && regKey(i) === t.reg) || null
 }
 
+// T28 amendment 1 — how a `not_in_library` download compares with what the arr
+// holds, read off its Triage row: the row's own quality bucket (T21's fold over
+// every episode), so this line and the row below can't disagree. A download
+// the arr already holds a file at least as good as isn't an import problem, and
+// read "Not imported" in red it looked like one. Only where the row matched the
+// arr item the queue names (the row's match is auditorr's, by title; the
+// queue's is the arr's own), and only on a positive answer: anything else is
+// null, and the line says what it said before.
+//   lower · same · duplicate   the arr is right not to import it
+//   higher                     the arr should have taken it as an upgrade
+//   no_file                    the arr holds the title but no file for it
+function queueComparison(q, row) {
+  const lib = row?.library
+  if (q.verdict !== 'not_in_library' || !lib) return null
+  if (lib.service !== q.service || lib.connection_id !== q.connection_id || lib.arr_id !== q.arr_id) return null
+  if (row.verdict === 'import_pending') return 'no_file'
+  if (row.verdict !== 'superseded') return null
+  const bucket = qualityBucket(row)
+  return bucket === 'unknown' ? null : bucket
+}
+
+const NOT_AN_UPGRADE = new Set(['lower', 'same', 'duplicate'])
+
+// A line's label and dot: for a download that isn't an upgrade, its row's
+// sub-heading below, in that sub-heading's colour.
+function queueLabel(q, cmp) {
+  const bucket = NOT_AN_UPGRADE.has(cmp) && QUALITY_BUCKETS.find(b => b.key === cmp)
+  return bucket ? { label: bucket.label, color: bucket.color } : (QUEUE_VERDICTS[q.verdict] || QUEUE_VERDICTS.unknown)
+}
+
+// The order lines are read in: what auditorr proved is settled, then the real
+// import problems, then downloads the arr is right to refuse, then the rest.
+const QUEUE_ORDER = ['in_library', 'not_in_client', 'not_in_library', 'not_an_upgrade', 'downloading', 'unknown']
+
 // What auditorr found, as one sentence. `arrName` is the instance's own name.
-function queueFinding(q, clientName, row) {
+function queueFinding(q, clientName, row, cmp) {
   const arrName = q.connection_name || (q.service === 'radarr' ? 'Radarr' : 'Sonarr')
   const title = q.service === 'radarr' ? 'movie' : 'series'
   switch (q.verdict) {
@@ -509,7 +549,13 @@ function queueFinding(q, clientName, row) {
     case 'not_in_library': {
       const lead = q.videos === 0
         ? 'It holds no video file.'
-        : `${q.linked} of ${plural(q.videos, 'video')} ${q.linked === 1 ? 'is' : 'are'} in your library.`
+        : `${q.linked} of ${plural(q.videos, 'video')} ${q.linked === 1 || q.videos === 1 ? 'is' : 'are'} in your library.`
+      if (cmp) {
+        // "0 of 1 video is in your library" is what read as a failure; it's said
+        // only where part of the download is the library's.
+        const found = comparedFinding(q, row, cmp, arrName)
+        return q.linked > 0 ? `${lead} ${found}` : found
+      }
       return row
         ? `${lead} The torrent is a Triage row below, where Retry import and Force import are.`
         : `${lead} The last scan didn’t list it in Triage; the next one will, unless its files are excluded.`
@@ -531,6 +577,25 @@ function queueFinding(q, clientName, row) {
         case 'not_checked': return 'auditorr checks the first 50 stuck downloads each time the page opens.'
         default: return 'auditorr couldn’t check this download.'
       }
+  }
+}
+
+// The sentence for a download its Triage row compared with the library file.
+function comparedFinding(q, row, cmp, arrName) {
+  const holds = libQualitiesOf(row.library).join(' and ') || 'a file'
+  const what = q.service === 'radarr' ? 'this movie' : q.episodes > 1 ? 'these episodes' : 'this episode'
+  const mine = row.parsed?.quality_label ? ` (${row.parsed.quality_label})` : ''
+  switch (cmp) {
+    case 'lower':
+      return `${arrName} already holds ${holds} for ${what}, better than this download${mine}, so it isn’t an upgrade and nothing is missing from your library.`
+    case 'same':
+      return `${arrName} already holds ${holds} for ${what}, the same quality as this download${mine}, so it isn’t an upgrade and nothing is missing from your library.`
+    case 'duplicate':
+      return `${arrName} already holds ${holds} for ${what}, and a byte-identical copy of this download is already on disk without a hardlink between them. Nothing is missing from your library; Dedupe can link the two.`
+    case 'higher':
+      return `It’s better than the ${holds} ${arrName} holds for ${what}, so ${arrName} should have taken it as an upgrade. Retry import on its Triage row below asks again.`
+    default:   // no_file
+      return `${arrName} holds no file for ${what}, so this is an import that failed. Retry import on its Triage row below asks again.`
   }
 }
 
@@ -569,6 +634,13 @@ function QueueSection({ queue, items, clientName, onRetry, onShowRow }) {
   if (stuck.length === 0) return problems
   // A count, as every section's figure is. The verdicts are words on each line.
   const meta = plural(stuck.length, 'download')
+  const lines = stuck.map(q => {
+    const row = triageRowFor(q, items)
+    const cmp = queueComparison(q, row)
+    return { q, row, cmp, rank: QUEUE_ORDER.indexOf(NOT_AN_UPGRADE.has(cmp) ? 'not_an_upgrade' : q.verdict) }
+  })
+  // Stable, so the server's title order holds within each kind.
+  lines.sort((a, b) => (a.rank < 0 ? QUEUE_ORDER.length : a.rank) - (b.rank < 0 ? QUEUE_ORDER.length : b.rank))
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
       <SectionHeading check={null} dot="var(--blue)" title={queueSectionTitle(stuck)} meta={meta}
@@ -576,16 +648,16 @@ function QueueSection({ queue, items, clientName, onRetry, onShowRow }) {
       />
       {problems}
       <div style={{ background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 'var(--rl)', boxShadow: 'var(--elev-1)', overflow: 'hidden' }}>
-        {stuck.map(q => (
-          <QueueRow key={q.key} q={q} clientName={clientName} row={triageRowFor(q, items)} onShowRow={onShowRow} />
+        {lines.map(({ q, row, cmp }) => (
+          <QueueRow key={q.key} q={q} clientName={clientName} row={row} cmp={cmp} onShowRow={onShowRow} />
         ))}
       </div>
     </div>
   )
 }
 
-function QueueRow({ q, clientName, row, onShowRow }) {
-  const v = QUEUE_VERDICTS[q.verdict] || QUEUE_VERDICTS.unknown
+function QueueRow({ q, clientName, row, cmp, onShowRow }) {
+  const v = queueLabel(q, cmp)
   const season = q.service === 'sonarr' && q.seasons?.length === 1 ? ` · S${String(q.seasons[0]).padStart(2, '0')}` : ''
   const state = QUEUE_STATES[String(q.state || '').toLowerCase()] || q.status || ''
   const t = q.torrent
@@ -620,7 +692,7 @@ function QueueRow({ q, clientName, row, onShowRow }) {
             <Dot color={v.color} />{v.label}
           </span>
           <span style={{ fontSize: 'var(--font-base)', color: 'var(--text-dim)', lineHeight: 1.5 }}>
-            {queueFinding(q, clientName, row)}
+            {queueFinding(q, clientName, row, cmp)}
           </span>
         </div>
       </div>
@@ -638,9 +710,7 @@ function TriageRow({ item, color, checked, onToggle, client, onNavigate, pending
   const seTag = episodeTag(item)
   const filename = (item.rep_path || '').replace(/\\/g, '/').split('/').pop()
   const lib = item.library
-  // T21 — a pack's episodes can sit against library files of different
-  // qualities (Sonarr upgraded the season as it aired); each one is named.
-  const libQualities = lib ? (lib.qualities || (lib.quality_name ? [lib.quality_name] : [])) : []
+  const libQualities = libQualitiesOf(lib)
   const spread = lib?.quality_spread
     ? ` — episodes compared: ${Object.entries(lib.quality_spread).map(([q, n]) => `${n} ${q}`).join(', ')}`
     : ''

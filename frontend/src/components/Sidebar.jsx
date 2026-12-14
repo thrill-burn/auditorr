@@ -95,6 +95,7 @@ const NAV = [
       { id: 'triage',   label: 'Triage',   accent: 'var(--red)',    badgeKey: 'triage' },
       { id: 'dedupe',   label: 'Dedupe',   accent: 'var(--purple)', badgeKey: 'dedupe' },
       { id: 'trumped',  label: 'Trumped',  accent: 'var(--green)' },
+      { id: 'prune',    label: 'Prune',    accent: 'var(--cyan)' },
     ],
   },
   {
@@ -108,7 +109,7 @@ const NAV = [
   },
 ]
 
-const WORKFLOW_TAB_IDS = ['backfill', 'triage', 'cleanup', 'dedupe', 'trumped']
+const WORKFLOW_TAB_IDS = ['backfill', 'triage', 'cleanup', 'dedupe', 'trumped', 'prune']
 
 export default function Sidebar({ active, onChange, isScanning, progress, lastAuditTime, lastScanStatus, trigger, nextScanIn, statusMessage, score, crossSeedMultiplier, importCounts, onOpenImportPanel, workflowCounts }) {
   const scoreC = score != null ? scoreColor(score) : 'var(--text-dim)'

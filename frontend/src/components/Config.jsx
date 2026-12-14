@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react'
 import { FixedSizeList } from 'react-window'
 import { api } from '../api'
 import { tint } from '../utils'
-import { Button, Segmented, Disclosure, placeholderClass, useAuditComplete } from './workflows/shared'
+import { Button, Segmented, Disclosure, Checkbox, placeholderClass, useAuditComplete } from './workflows/shared'
 import ExclusionSuggestions from './ExclusionSuggestions'
 
 const AUDIT_ROW_H = 36
@@ -336,7 +336,161 @@ function Card({ id, title, children }) {
   )
 }
 
-export default function Config({ lastAuditTime, isScanning, onConfigSaved, theme, onThemeChange, pageWidth, onPageWidthChange, onScan, initialSection }) {
+// Prune's media server (PRUNE §2): Plex says what's in the library, and Tautulli
+// (or Plex's own history) who watched it. The viewers are picked from the
+// history source's own accounts, and ids carry its prefix (`t:`/`p:`), since
+// the two number one person differently. Names are shown here and nowhere else.
+function MediaServerSection({ conf, set, update, trackers, formGrid }) {
+  const [test, setTest] = useState(null)
+  const [accounts, setAccounts] = useState(null)
+  const formBody = () => ({
+    PLEX_URL: conf.PLEX_URL, PLEX_TOKEN: conf.PLEX_TOKEN, PLEX_PATH: conf.PLEX_PATH,
+    PLEX_LOCAL_PATH: conf.PLEX_LOCAL_PATH, TAUTULLI_URL: conf.TAUTULLI_URL,
+    TAUTULLI_API_KEY: conf.TAUTULLI_API_KEY, MEDIA_PATH: conf.MEDIA_PATH,
+  })
+  const runTest = () => {
+    setTest({ loading: true })
+    api.pruneTest(formBody()).then(r => setTest(r)).catch(e => setTest({ error: e.message }))
+  }
+  const loadAccounts = () => {
+    setAccounts({ loading: true })
+    api.pruneAccounts(formBody()).then(r => setAccounts(r)).catch(e => setAccounts({ error: e.message }))
+  }
+  const picks = Array.isArray(conf.PRUNE_WATCH_USERS) ? conf.PRUNE_WATCH_USERS : null
+  const togglePick = id => update('PRUNE_WATCH_USERS',
+    picks.includes(id) ? picks.filter(x => x !== id) : [...picks, id])
+  const rules = conf.PRUNE_TRACKER_RULES || {}
+  const setRule = (t, patch) => {
+    const next = { ...rules, [t]: { min_seed_days: 0, counts: true, ...(rules[t] || {}), ...patch } }
+    if (!next[t].min_seed_days && next[t].counts) delete next[t]
+    update('PRUNE_TRACKER_RULES', next)
+  }
+  const caption = { fontSize: 'var(--font-sm)', color: 'var(--text-dim)', lineHeight: 1.5 }
+  const label = { fontSize: 'var(--font-base)', fontWeight: 600, color: 'var(--text)' }
+  const bad = { fontFamily: 'var(--sans)', fontSize: 'var(--font-sm)', color: 'var(--red)' }
+  const good = { fontFamily: 'var(--sans)', fontSize: 'var(--font-sm)', color: 'var(--green)' }
+  return (
+    <>
+      <p style={{ ...caption, marginBottom: 18 }}>
+        Prune reads who watched what from Plex, and from Tautulli when it's set up (Tautulli also says how far each play got).
+        Prune is on once Plex has an address and a token, and its list comes from the next scan.
+      </p>
+      <div style={formGrid}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <Field label="Plex URL" placeholder="http://192.168.1.x:32400" value={conf.PLEX_URL} onChange={set('PLEX_URL')} />
+          <Field label="Plex Token" type="password" placeholder="paste token…" value={conf.PLEX_TOKEN} onChange={set('PLEX_TOKEN')}
+            hint="Plex's X-Plex-Token. Plex's support article “Finding an authentication token” shows where it is." />
+          <Field label="Plex Media Path" placeholder="/media"
+            hint="Your library folder as Plex sees it. Leave blank when Plex and auditorr see the same paths."
+            value={conf.PLEX_PATH} onChange={set('PLEX_PATH')} />
+          <Field label="Auditorr Media Path" placeholder={conf.MEDIA_PATH || '/data/media'}
+            hint="Matching path inside auditorr. Blank means the Media Path."
+            value={conf.PLEX_LOCAL_PATH} onChange={set('PLEX_LOCAL_PATH')} />
+        </div>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <Field label="Tautulli URL" placeholder="http://192.168.1.x:8181" value={conf.TAUTULLI_URL} onChange={set('TAUTULLI_URL')}
+            hint="Optional. Without it, plays come from Plex's own history, which records finished plays only." />
+          <Field label="Tautulli API Key" type="password" placeholder="paste API key…" value={conf.TAUTULLI_API_KEY} onChange={set('TAUTULLI_API_KEY')}
+            hint="In Tautulli under Settings → Web Interface." />
+          <Field label="Keep Label in Plex" placeholder="keep" value={conf.PRUNE_KEEP_LABEL} onChange={set('PRUNE_KEEP_LABEL')}
+            hint="A title with this Plex label is never a candidate." />
+          <Field label="Keep Tag in Sonarr/Radarr" placeholder="keep" value={conf.PRUNE_KEEP_TAG} onChange={set('PRUNE_KEEP_TAG')}
+            hint="Nor is one with this arr tag." />
+        </div>
+      </div>
+
+      <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 16, flexWrap: 'wrap' }}>
+        <Button onClick={runTest}>{test?.loading ? 'Testing…' : 'Test Plex and Tautulli'}</Button>
+        {test?.error && <span style={bad}>{test.error}</span>}
+      </div>
+      {test && !test.loading && !test.error && (
+        <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 4 }}>
+          {test.plex?.ok ? (
+            <span style={good}>
+              Plex answered{test.plex.server ? ` as ${test.plex.server}` : ''}: {test.plex.movie_sections} movie and {test.plex.show_sections} show {test.plex.movie_sections + test.plex.show_sections === 1 ? 'library' : 'libraries'}
+            </span>
+          ) : <span style={bad}>{test.plex?.message || 'Plex did not answer'}</span>}
+          {(test.plex?.folders || []).map(f => (
+            <div key={f.section + f.plex} style={{ ...caption, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              <span>{f.section}: </span>
+              <span style={{ fontFamily: 'var(--mono)' }}>{f.plex} → {f.local}</span>
+              <span style={{ color: f.found ? 'var(--green)' : 'var(--red)' }}>{f.found ? '  found' : '  not found here: check the paths above'}</span>
+            </div>
+          ))}
+          {test.tautulli && (test.tautulli.ok
+            ? <span style={good}>Tautulli answered: {test.tautulli.accounts} {test.tautulli.accounts === 1 ? 'account' : 'accounts'}</span>
+            : <span style={bad}>{test.tautulli.message}</span>)}
+        </div>
+      )}
+
+      <div style={{ marginTop: 18, borderTop: '1px solid var(--border)', paddingTop: 14, display: 'flex', flexDirection: 'column', gap: 10 }}>
+        <span style={label}>Whose plays count</span>
+        <span style={caption}>A title anyone counted still watches is kept. Leave out an account that only samples things, or a guest's.</span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+          <Segmented size="lg" label="Whose plays count" value={picks ? 'picked' : 'all'}
+            options={[{ value: 'all', label: 'Everyone' }, { value: 'picked', label: 'The accounts I pick' }]}
+            onChange={v => { update('PRUNE_WATCH_USERS', v === 'all' ? null : (picks || [])); if (v === 'picked' && !accounts) loadAccounts() }} />
+          {picks && <Button size="sm" onClick={loadAccounts}>{accounts?.loading ? 'Loading…' : 'Load accounts'}</Button>}
+        </div>
+        {picks && accounts?.error && <span style={bad}>{accounts.error}</span>}
+        {picks && accounts?.accounts && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <span style={caption}>From {accounts.source === 'tautulli' ? 'Tautulli' : 'Plex'}.</span>
+            {accounts.accounts.map(a => (
+              <div key={a.id} role="checkbox" aria-checked={picks.includes(a.id)} tabIndex={0}
+                onClick={() => togglePick(a.id)}
+                onKeyDown={e => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); togglePick(a.id) } }}
+                style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', fontSize: 'var(--font-base)', color: 'var(--text)', width: 'fit-content' }}>
+                <Checkbox checked={picks.includes(a.id)} onChange={() => togglePick(a.id)} />
+                {a.name || a.id}
+              </div>
+            ))}
+          </div>
+        )}
+        {picks && picks.length === 0 && (
+          <span style={caption}>Until you tick someone, everyone's plays count.</span>
+        )}
+        {picks && !accounts?.accounts && picks.length > 0 && (
+          <span style={caption}>{picks.length} {picks.length === 1 ? 'account' : 'accounts'} picked.</span>
+        )}
+      </div>
+
+      <div style={{ marginTop: 18, borderTop: '1px solid var(--border)', paddingTop: 14, display: 'flex', flexDirection: 'column', gap: 10 }}>
+        <span style={label}>Trackers</span>
+        <span style={caption}>
+          A title whose torrent hasn't seeded a tracker's minimum is never a candidate. Untick a tracker whose upload shouldn't count toward a title earning its keep.
+        </span>
+        {trackers.length === 0 && <span style={caption}>The trackers appear here after a scan.</span>}
+        {trackers.map(t => {
+          const r = rules[t] || {}
+          return (
+            <div key={t} style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+              <span style={{ fontFamily: 'var(--mono)', fontSize: 'var(--font-base)', color: 'var(--text)', minWidth: 200 }}>{t}</span>
+              <span style={caption}>Seed at least</span>
+              <input type="number" min="0" max="3650" value={r.min_seed_days || ''} placeholder="0" aria-label={`${t} minimum seed days`}
+                onChange={e => setRule(t, { min_seed_days: Math.max(0, Math.min(3650, Math.round(Number(e.target.value) || 0))) })}
+                style={{
+                  width: 64, height: 'var(--control-h-lg)', padding: '0 10px', borderRadius: 'var(--r)',
+                  border: '1px solid var(--border2)', background: 'var(--surface2)', color: 'var(--text)',
+                  fontFamily: 'var(--mono)', fontSize: 'var(--font-base)', outline: 'none', textAlign: 'right',
+                }} />
+              <span style={caption}>days</span>
+              <div role="checkbox" aria-checked={r.counts !== false} tabIndex={0}
+                onClick={() => setRule(t, { counts: r.counts === false })}
+                onKeyDown={e => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); setRule(t, { counts: r.counts === false }) } }}
+                style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', ...caption }}>
+                <Checkbox checked={r.counts !== false} onChange={() => setRule(t, { counts: r.counts === false })} />
+                Upload counts
+              </div>
+            </div>
+          )
+        })}
+      </div>
+    </>
+  )
+}
+
+export default function Config({ lastAuditTime, isScanning, onConfigSaved, theme, onThemeChange, pageWidth, onPageWidthChange, onScan, initialSection, trackers = [] }) {
   const [conf,        setConf]        = useState(null)
   const [testStatus,        setTestStatus]        = useState(null)
   const [sonarrTestStatus,  setSonarrTestStatus]  = useState(null)
@@ -433,6 +587,9 @@ export default function Config({ lastAuditTime, isScanning, onConfigSaved, theme
   useEffect(() => {
     if (initialSection === 'exclusions' && conf) {
       document.getElementById('settings-exclusions')?.scrollIntoView({ block: 'start' })
+    }
+    if (initialSection === 'media_server' && conf) {
+      document.getElementById('settings-media-server')?.scrollIntoView({ block: 'start' })
     }
   }, [initialSection, !!conf])
 
@@ -1027,6 +1184,11 @@ export default function Config({ lastAuditTime, isScanning, onConfigSaved, theme
             </div>
           )}
         </div>
+      </Card>
+
+      <Card id="settings-media-server" title="Media Server (Prune)">
+        <MediaServerSection conf={conf} set={set} formGrid={formGrid} trackers={trackers}
+          update={(key, val) => { setConf(c => ({ ...c, [key]: val })); setIsDirty(true) }} />
       </Card>
 
       <Card title="Health Score">

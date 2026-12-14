@@ -23,6 +23,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY *.py ./
 COPY sources/ ./sources/
+COPY watch/ ./watch/
 COPY --from=frontend-build /build/dist ./frontend/dist
 
 RUN mkdir -p /app/data

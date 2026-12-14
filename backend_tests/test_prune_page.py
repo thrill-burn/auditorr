@@ -1,0 +1,394 @@
+"""Prune's page half (PRUNE P1, P6, P8): Plex and Tautulli read, joined to units.
+
+The page's job joins the scan's `prune` row to what it asks when the page
+opens. Each join here is by path or by Plex's own keys, never by title (B15),
+and a unit Plex doesn't place is unknown, never "never watched" (P1).
+"""
+
+import time
+from datetime import date
+from unittest.mock import patch
+
+import pytest
+
+import app
+import arr
+import prune
+import sources
+import watch
+from watch import _plex, _tautulli
+
+
+ROOT = '/data/media'
+MOVIE = ['radarr', 'radarr', 9, None]
+S1 = ['sonarr', 'sonarr', 4, 1]
+S2 = ['sonarr', 'sonarr', 4, 2]
+LONE = ['radarr', 'radarr', 11, None]
+
+
+def _row():
+    """Four units; the movie and the show's seasons in groups with torrents."""
+    def _unit(u):
+        return tuple(u[:2]), u[2], u[3]
+
+    units = prune.UnitIndex()
+    units.add(f'{ROOT}/movies/Film (2001)/Film.mkv', *_unit(MOVIE), '2020-01-01T00:00:00Z')
+    units.add(f'{ROOT}/tv/Show/Season 1/S01E01.mkv', *_unit(S1), '2021-01-01T00:00:00Z')
+    units.add(f'{ROOT}/tv/Show/Season 2/S02E01.mkv', *_unit(S2), '2021-02-01T00:00:00Z')
+    units.add(f'{ROOT}/movies/Lone (2010)/Lone.mkv', *_unit(LONE), '')
+    units.freeze()
+    jh = prune.pack_int64(units.by_stable.h)
+    import base64
+    ju = base64.b64encode(units.by_stable.v.tobytes()).decode()
+    return {'version': 1, 'enabled': True,
+            'units': [MOVIE + [1000, 1, 0, 1000, 0, 1577836800, 0],
+                      S1 + [300, 1, 0, 300, 0, 1609459200, 1],
+                      S2 + [400, 1, 0, 400, 0, 1612137600, 1],
+                      LONE + [250, 1, 0, 0, 0, None, 2]],
+            'groups': [[[0], [['A', 'a.example'], ['B', 'b.example']], 7],
+                       [[1, 2], [['P', 'a.example']], 0],
+                       [[3], [], 0]],
+            'join': {'h': jh, 'u': ju}}
+
+
+TITLES = [
+    {'service': 'radarr', 'connection_id': 'radarr', 'arr_id': 9, 'title': 'Film', 'year': 2001,
+     'folder': f'{ROOT}/movies/Film (2001)', 'status': 'released', 'monitored': True, 'tags': (3,)},
+    {'service': 'sonarr', 'connection_id': 'sonarr', 'arr_id': 4, 'title': 'Show', 'year': 2019,
+     'folder': f'{ROOT}/tv/Show', 'status': 'ended', 'monitored': True, 'tags': ()},
+    {'service': 'radarr', 'connection_id': 'radarr', 'arr_id': 11, 'title': 'Lone', 'year': 2010,
+     'folder': f'{ROOT}/movies/Lone (2010)', 'status': 'released', 'monitored': False, 'tags': ()},
+]
+CFG = {'PLEX_URL': 'http://plex:32400', 'PLEX_TOKEN': 't', 'MEDIA_PATH': ROOT,
+       'PLEX_PATH': '/plex', 'PLEX_LOCAL_PATH': ROOT,
+       'PRUNE_KEEP_LABEL': 'keep', 'PRUNE_KEEP_TAG': 'keep'}
+LIB = {'movies': [{'key': '100', 'files': ['/plex/movies/Film (2001)/Film.mkv'], 'labels': []},
+                  {'key': '101', 'files': ['/plex/movies/Other (1999)/Other.mkv'], 'labels': []}],
+       'shows': [{'key': '200', 'folders': ['/plex/tv/Show'], 'labels': ['Keep']},
+                 {'key': '201', 'folders': ['/plex/tv/Elsewhere'], 'labels': []}]}
+DAY = 86400
+
+
+def _play(kind, key, at, pct=100, show='', season=None, episode=None, user='1'):
+    return {'kind': kind, 'key': key, 'show': show, 'season': season, 'episode': episode,
+            'at': at, 'pct': pct, 'user': user}
+
+
+def _join(lib=LIB, plays=(), titles=TITLES, tags=None):
+    return prune.join_watch(CFG, _row(), titles, tags or {}, lib, list(plays),
+                            lambda p: watch.local_path(CFG, p))
+
+
+def test_a_movie_is_placed_by_its_file_and_a_show_by_its_folder():
+    per, _ = _join()
+    assert [u['in_plex'] for u in per] == [True, True, True, False]
+
+
+def test_a_unit_plex_does_not_list_is_unknown_never_unwatched():
+    per, _ = _join(lib={'movies': [], 'shows': []})
+    assert not any(u['in_plex'] for u in per)
+
+
+def test_plays_join_by_rating_key_and_by_show_and_season():
+    plays = [_play('movie', '100', 10 * DAY, 92),
+             _play('episode', '900', 20 * DAY, 40, show='200', season=2, episode=1),
+             _play('episode', '901', 21 * DAY, 100, show='200', season=1, episode=1),
+             _play('movie', '101', 5 * DAY),                       # Plex has it, no unit
+             _play('episode', '902', 5 * DAY, show='200', season=7),   # season not on disk
+             _play('episode', '903', 5 * DAY, show='201', season=1),   # show no arr holds
+             _play('movie', '555', 5 * DAY),                       # Plex no longer lists it
+             _play('episode', '904', 5 * DAY, show='777', season=1)]
+    per, counts = _join(plays=plays)
+    assert per[0]['plays'] == [[10, 92, None]]
+    assert per[1]['plays'] == [[21, 100, 1]] and per[2]['plays'] == [[20, 40, 1]]
+    assert counts == {'plays': 8, 'joined': 3, 'elsewhere': 3, 'unjoined': 2}
+
+
+def test_keep_is_a_plex_label_or_an_arr_tag_in_any_case():
+    per, _ = _join(tags={'radarr': {3: 'Keep'}})
+    assert per[0]['kept'] == 'tag'
+    assert per[1]['kept'] == per[2]['kept'] == 'label'
+    assert per[3]['kept'] is None
+    per, _ = _join(tags={'radarr': None})        # the arr didn't answer for its tags
+    assert per[0]['kept'] is None
+
+
+def test_a_show_matched_by_title_alone_is_not_placed():
+    lib = {'movies': [], 'shows': [{'key': '200', 'folders': ['/plex/tv/Show (2019)'],
+                                    'labels': []}]}
+    per, _ = _join(lib=lib)
+    assert not per[1]['in_plex'] and not per[2]['in_plex']
+
+
+def test_a_plex_path_maps_to_the_media_path_when_no_local_path_is_set():
+    cfg = {'PLEX_PATH': '/plex', 'MEDIA_PATH': '/data/media'}
+    assert watch.local_path(cfg, '/plex/movies/A.mkv') == '/data/media/movies/A.mkv'
+    assert watch.local_path({'MEDIA_PATH': '/x'}, '/plex/movies/A.mkv') == '/plex/movies/A.mkv'
+
+
+# ── Torrents ────────────────────────────────────────────────────────────────
+
+def _live(**over):
+    base = {'A': {'hash': 'A', 'instance_id': None, 'uploaded': 900, 'state': 'uploading',
+                  'seeding_time': 86400 * 40, 'added_on': 1, 'last_activity': 2, 'num_complete': 3},
+            'P': {'hash': 'P', 'instance_id': None, 'uploaded': 10, 'state': 'stalledUP',
+                  'seeding_time': 5, 'added_on': 1, 'last_activity': 0, 'num_complete': 1}}
+    base.update(over)
+    return [r for r in base.values() if r is not None]
+
+
+def test_a_registration_the_client_no_longer_lists_is_gone():
+    point = prune.plan_upload_point(date(2026, 1, 1), {prune.stable_hash('A'): 400}, [])
+    groups, first = prune.torrent_facts(_row(), _live(), list(point['write'].items()),
+                                        date(2026, 1, 20), windows=(7, 30))
+    a, b = groups[0]['regs']
+    assert a['tracker'] == 'a.example' and a['seeders'] == 3 and a['up'] == [500, 500]
+    assert b == {'tracker': 'b.example', 'gone': True}
+    assert groups[0]['extra'] == 7 and groups[1]['units'] == [1, 2]
+    assert groups[1]['regs'][0]['up'] == [10, 10], 'added since the first point: all of it'
+    assert first == '2026-01-01'
+
+
+def test_a_client_that_could_not_be_asked_makes_every_registration_unknown():
+    groups, first = prune.torrent_facts(_row(), None, [], date(2026, 1, 20))
+    assert all(r == {'tracker': r['tracker'], 'unknown': True}
+               for g in groups for r in g['regs'])
+    assert first is None
+
+
+def test_the_unit_rows_carry_the_arr_s_title_and_none_where_it_has_none():
+    per, _ = _join()
+    rows = prune.unit_rows(_row(), TITLES[:1], per)
+    assert rows[0]['title'] == 'Film' and rows[0]['monitored'] is True and rows[0]['in_plex']
+    assert rows[1]['title'] is None and rows[1]['monitored'] is None
+    assert prune.unit_rows(_row(), TITLES, None)[0]['in_plex'] is None
+
+
+# ── The backends ────────────────────────────────────────────────────────────
+
+class _Resp:
+    def __init__(self, body, status=200):
+        self._body, self.status_code = body, status
+
+    def json(self):
+        if isinstance(self._body, Exception):
+            raise self._body
+        return self._body
+
+
+class _Session:
+    def __init__(self, answer):
+        self.answer, self.calls = answer, []
+
+    def get(self, url, params=None, headers=None, timeout=None):
+        self.calls.append((url, dict(params or {}), dict(headers or {})))
+        return self.answer(url, params or {}, headers or {})
+
+
+def test_plex_pages_a_listing_until_it_is_whole():
+    items = [{'ratingKey': str(i), 'Media': [{'Part': [{'file': f'/plex/m/{i}.mkv'}]}],
+              'Label': [{'tag': 'keep'}] if i == 3 else []} for i in range(7)]
+
+    def answer(url, params, headers):
+        start, size = int(headers['X-Plex-Container-Start']), int(headers['X-Plex-Container-Size'])
+        return _Resp({'MediaContainer': {'totalSize': 7, 'Metadata': items[start:start + size]}})
+    s = _Session(answer)
+    with patch.object(_plex, 'PAGE', 3):
+        movies = _plex.movies(CFG, '1', session=s)
+    assert [m['key'] for m in movies] == [str(i) for i in range(7)]
+    assert movies[3]['labels'] == ['keep'] and movies[0]['files'] == ['/plex/m/0.mkv']
+    assert len(s.calls) == 3 and s.calls[0][1] == {'type': 1}
+    assert s.calls[0][2]['X-Plex-Token'] == 't'
+
+
+@pytest.mark.parametrize('resp, needle', [
+    (_Resp({}, status=401), 'token'),
+    (_Resp({}, status=500), 'HTTP 500'),
+    (_Resp(ValueError('html')), 'not JSON'),
+    (_Resp({'nope': 1}), 'MediaContainer'),
+])
+def test_plex_says_what_went_wrong_and_never_the_token(resp, needle):
+    with pytest.raises(_plex.PlexError) as e:
+        _plex.sections(CFG, session=_Session(lambda *a: resp))
+    assert needle in str(e.value) and 't' not in str(e.value).split()
+
+
+def test_plex_history_is_completed_views_with_the_show_and_season():
+    rows = [{'type': 'episode', 'ratingKey': '9', 'grandparentKey': '/library/metadata/200',
+             'parentIndex': 2, 'index': 5, 'viewedAt': 1700000000, 'accountID': 1},
+            {'type': 'movie', 'key': '/library/metadata/100', 'viewedAt': 1690000000,
+             'accountID': 4},
+            {'type': 'track', 'ratingKey': '1', 'viewedAt': 1}]
+    s = _Session(lambda *a: _Resp({'MediaContainer': {'totalSize': 3, 'Metadata': rows}}))
+    plays = _plex.history(CFG, session=s)
+    assert plays == [
+        {'kind': 'episode', 'key': '9', 'show': '200', 'season': 2, 'episode': 5,
+         'at': 1700000000, 'pct': 100, 'user': '1'},
+        {'kind': 'movie', 'key': '100', 'show': '', 'season': None, 'episode': None,
+         'at': 1690000000, 'pct': 100, 'user': '4'}]
+
+
+TCFG = dict(CFG, TAUTULLI_URL='http://tautulli:8181', TAUTULLI_API_KEY='k')
+
+
+def test_tautulli_pages_history_and_reads_how_far_each_play_got():
+    rows = [{'media_type': 'episode', 'rating_key': 9, 'grandparent_rating_key': 200,
+             'parent_media_index': '2', 'media_index': '5', 'date': 1700000000,
+             'percent_complete': 64, 'user_id': 123},
+            {'media_type': 'movie', 'rating_key': 100, 'date': 1690000000,
+             'percent_complete': 130, 'user_id': 456},
+            {'media_type': 'track', 'rating_key': 1, 'date': 1}]
+
+    def answer(url, params, headers):
+        start = params['start']
+        page = rows[start:start + 2]
+        return _Resp({'response': {'result': 'success',
+                                   'data': {'recordsFiltered': 3, 'data': page}}})
+    s = _Session(answer)
+    with patch.object(_tautulli, 'PAGE', 2):
+        plays = _tautulli.history(TCFG, session=s)
+    assert [p['pct'] for p in plays] == [64, 100]
+    assert plays[0] == {'kind': 'episode', 'key': '9', 'show': '200', 'season': 2, 'episode': 5,
+                        'at': 1700000000, 'pct': 64, 'user': '123'}
+    assert len(s.calls) == 2 and s.calls[0][1]['grouping'] == 1
+    assert s.calls[0][0] == 'http://tautulli:8181/api/v2'
+
+
+def test_tautulli_refusing_says_so():
+    s = _Session(lambda *a: _Resp({'response': {'result': 'error', 'message': 'Invalid apikey'}}))
+    with pytest.raises(_tautulli.TautulliError) as e:
+        _tautulli.user_names(TCFG, session=s)
+    assert 'Invalid apikey' in str(e.value)
+
+
+def test_viewers_count_only_picks_of_the_source_in_use():
+    assert watch.viewer_filter(dict(TCFG, PRUNE_WATCH_USERS=None)) == (None, 0)
+    assert watch.viewer_filter(dict(TCFG, PRUNE_WATCH_USERS=['t:1', 'p:1'])) == ({'1'}, 1)
+    # Every pick from the other source: everyone counts, and the page is told.
+    assert watch.viewer_filter(dict(CFG, PRUNE_WATCH_USERS=['t:1', 't:2'])) == (None, 2)
+    # Picked, but nobody ticked yet: everyone, never no one (which would read
+    # every title as never watched and the whole library as candidates).
+    assert watch.viewer_filter(dict(CFG, PRUNE_WATCH_USERS=[])) == (None, 0)
+
+
+def test_an_empty_pick_counts_every_play():
+    hist = [_play('movie', '1', 1, user='1'), _play('movie', '2', 1, user='2')]
+    with patch.object(watch._tautulli, 'history', return_value=hist):
+        _src, plays, viewers = watch.plays(dict(TCFG, PRUNE_WATCH_USERS=[]))
+    assert len(plays) == 2 and viewers == 'all'
+
+
+def test_plays_by_other_viewers_are_left_out():
+    hist = [_play('movie', '1', 1, user='1'), _play('movie', '2', 1, user='2')]
+    with patch.object(watch._tautulli, 'history', return_value=hist):
+        src, plays, viewers = watch.plays(dict(TCFG, PRUNE_WATCH_USERS=['t:2']))
+    assert src == 'tautulli' and [p['key'] for p in plays] == ['2'] and viewers == 1
+
+
+# ── The job ─────────────────────────────────────────────────────────────────
+
+@pytest.fixture
+def _no_job():
+    app._prune_job['job'] = None
+    yield
+    app._prune_job['job'] = None
+
+
+def _client_get(path):
+    with patch('app._is_local_client', return_value=True):
+        return app.app.test_client().get(path)
+
+
+def _wait(path='/api/workflows/prune'):
+    for _ in range(200):
+        body = _client_get(path).get_json()
+        if body.get('state') != 'running':
+            return body
+        time.sleep(0.01)
+    raise AssertionError('the job never finished')
+
+
+def test_the_job_builds_once_and_serves_its_answer(_no_job):
+    calls = []
+
+    def build(cfg, phase):
+        calls.append(1)
+        phase('plex', 3, 10)
+        return {'status': 'success', 'enabled': True, 'units': []}
+    with patch('app.db_load_config', return_value=dict(CFG)), \
+            patch('app.db_get_meta', return_value={'id': 'gen1'}), \
+            patch('app._prune_build', side_effect=build):
+        first = _client_get('/api/workflows/prune').get_json()
+        assert first['state'] == 'running'
+        done = _wait()
+        again = _client_get('/api/workflows/prune').get_json()
+    assert done['state'] == 'done' and done['units'] == [] and again == done
+    assert len(calls) == 1
+
+
+def test_a_new_scan_builds_it_again(_no_job):
+    gens = iter([{'id': 'gen1'}] * 3 + [{'id': 'gen2'}] * 10)
+    built = []
+    with patch('app.db_load_config', return_value=dict(CFG)), \
+            patch('app.db_get_meta', side_effect=lambda k: next(gens)), \
+            patch('app._prune_build', side_effect=lambda c, p: built.append(1) or {'units': []}):
+        _wait()
+        _client_get('/api/workflows/prune')
+        _wait()
+    assert len(built) == 2
+
+
+def test_a_failed_job_answers_502_until_retried(_no_job):
+    with patch('app.db_load_config', return_value=dict(CFG)), \
+            patch('app.db_get_meta', return_value={'id': 'gen1'}), \
+            patch('app._prune_build', side_effect=RuntimeError('boom')):
+        body = _wait()
+        assert body['state'] == 'error' and 'RuntimeError' in body['message']
+        assert _client_get('/api/workflows/prune').status_code == 502
+        assert _client_get('/api/workflows/prune?retry=1').get_json()['state'] == 'running'
+
+
+def test_the_build_says_prune_is_off_or_waiting_for_a_scan():
+    phase = lambda *a: None
+    assert app._prune_build({}, phase) == {'status': 'success', 'enabled': False}
+    with patch('app.db_load_file_results', return_value=[]):
+        assert app._prune_build(dict(CFG), phase)['unavailable'] == 'no_scan'
+    with patch('app.db_load_file_results', return_value={'version': 1, 'enabled': False}):
+        assert app._prune_build(dict(CFG), phase)['unavailable'] == 'no_scan'
+    with patch('app.db_load_file_results',
+               return_value={'version': 1, 'enabled': True, 'unavailable': 'arr_unreachable'}):
+        assert app._prune_build(dict(CFG), phase)['unavailable'] == 'arr_unreachable'
+
+
+def test_the_build_joins_everything_and_says_what_it_could_not_ask():
+    phase = lambda *a: None
+    with patch('app.db_load_file_results', return_value=_row()), \
+            patch('app.db_get_meta', return_value={'id': 'gen1'}), \
+            patch('app.fetch_arr_all_titles_result', return_value=(TITLES, [])), \
+            patch('arr.fetch_arr_tag_labels', return_value={'radarr': {3: 'keep'}}), \
+            patch('watch.library', return_value=LIB), \
+            patch('watch.plays', return_value=('plex', [_play('movie', '100', 10 * DAY)], 'all')), \
+            patch('app.sources.list_torrents_detailed',
+                  side_effect=sources.SourceConnectionError('down')), \
+            patch('app.db_load_upload_points', return_value=[]):
+        out = app._prune_build(dict(CFG), phase)
+    assert out['watch']['ok'] and out['watch']['joined'] == 1 and out['watch']['first_play'] == 10
+    assert out['torrents'] == {'ok': False, 'message': 'The torrent client could not be listed'}
+    assert out['units'][0]['kept'] == 'tag' and out['units'][0]['plays'] == [[10, 100, None]]
+    assert all(r.get('unknown') for g in out['groups'] for r in g['regs'])
+    assert out['trackers'] == ['a.example', 'b.example']
+
+
+def test_a_plex_that_did_not_answer_leaves_every_unit_unknown():
+    phase = lambda *a: None
+    with patch('app.db_load_file_results', return_value=_row()), \
+            patch('app.db_get_meta', return_value={'id': 'gen1'}), \
+            patch('app.fetch_arr_all_titles_result', return_value=(TITLES, [])), \
+            patch('arr.fetch_arr_tag_labels', return_value={}), \
+            patch('watch.library', side_effect=_plex.PlexError('Plex refused the token (401)')), \
+            patch('app.sources.list_torrents_detailed', return_value=([], {})), \
+            patch('app.db_load_upload_points', return_value=[]):
+        out = app._prune_build(dict(CFG), phase)
+    assert out['watch'] == {'source': 'plex', 'ok': False,
+                            'message': 'Plex refused the token (401)'}
+    assert all(u['in_plex'] is None for u in out['units'])

@@ -373,7 +373,7 @@ def _fetch_torrent_data(session, base, inst_id, torrent_hash):
 def _process_instance(session, base, inst, remote_path, local_path,
                       file_map, trackers_set, tracker_upload, tracker_seeding_size,
                       seen, seed_totals=None, report=None, unresolved_roots=None,
-                      fallback_roots=None, save_scope=None, tally=None):
+                      fallback_roots=None, save_scope=None, tally=None, claims=None):
     """One instance's torrents, folded into the shared maps.
 
     `seen` is the cross-instance bookkeeping, and it is **three sets, not one**
@@ -496,6 +496,11 @@ def _process_instance(session, base, inst, remote_path, local_path,
                 'tracker_health': health,
                 'tracker_msg':    health_msg,
             }
+        elif claims is not None:
+            # A second registration claims this path: a cross-seed sharing it,
+            # which the merge below keeps only one hash of (PRUNE P4).
+            claims.union(registration_key(entry['instance_id'], entry['hash']),
+                         registration_key(inst_id, th))
         entry['trackers'].update(hosts)
         # Sparse and sticky in the cautious direction — see the matching note
         # in _qbit.py. Absence means complete, so the flag costs memory only
@@ -574,6 +579,8 @@ def _process_instance(session, base, inst, remote_path, local_path,
             # torrent the tracker sees, and each has its own announce verdict.
             if tally is not None:
                 tally.add(th, hosts, health_map.get(th))
+            if claims is not None:
+                claims.add(reg, nt['uploaded'], hosts)
 
         # **Bytes de-duplicate by path.** One payload is one set of bytes on
         # disk however many registrations stand on it, so the key is the
@@ -750,10 +757,11 @@ def _read_save_scope(sess, base, inst, remote_path, local_path, save_scope):
     save_scope['dirs'].update(remap_path(d, remote_path, local_path) for d in dirs)
 
 
-def fetch_file_map(cfg, unresolved_roots=None, fallback_roots=None, save_scope=None):
+def fetch_file_map(cfg, unresolved_roots=None, fallback_roots=None, save_scope=None,
+                   claims=None):
     socket.setdefaulttimeout(30)
     try:
-        return _fetch_inner(cfg, unresolved_roots, fallback_roots, save_scope)
+        return _fetch_inner(cfg, unresolved_roots, fallback_roots, save_scope, claims)
     except SourceConnectionError:
         raise
     except requests.exceptions.ConnectionError as e:
@@ -767,7 +775,8 @@ def fetch_file_map(cfg, unresolved_roots=None, fallback_roots=None, save_scope=N
         socket.setdefaulttimeout(None)
 
 
-def _fetch_inner(cfg, unresolved_roots=None, fallback_roots=None, save_scope=None):
+def _fetch_inner(cfg, unresolved_roots=None, fallback_roots=None, save_scope=None,
+                 claims=None):
     if save_scope is not None:
         save_scope.setdefault('dirs', set())
         save_scope.setdefault('unknown', False)
@@ -821,7 +830,8 @@ def _fetch_inner(cfg, unresolved_roots=None, fallback_roots=None, save_scope=Non
                                file_map, trackers_set, tracker_upload, tracker_seeding_size,
                                seen, seed_totals, report=report, tally=tally,
                                unresolved_roots=unresolved_roots,
-                               fallback_roots=fallback_roots, save_scope=save_scope)
+                               fallback_roots=fallback_roots, save_scope=save_scope,
+                               claims=claims)
             report['instances_ok'] += 1
             if save_scope is not None:
                 _read_save_scope(sess, base, inst, remote_path, local_path, save_scope)
@@ -1069,7 +1079,9 @@ def list_torrents(cfg):
 
     Returns ([rows], report); a row is {'reg', 'hash', 'name', 'size',
     'save_path', 'content_path', 'progress', 'completion_on', 'tracker',
-    'category', 'instance_id', 'instance_name'}. The paths are unremapped; the completion
+    'category', 'instance_id', 'instance_name', 'state', 'uploaded',
+    'seeding_time', 'added_on', 'last_activity', 'num_complete'} (the last six
+    Prune's). The paths are unremapped; the completion
     fields are `_norm_torrent`'s, the same ones `fetch_file_map` reads, so
     Cleanup's live re-verify applies the audit's own claim rule
     (`sources.torrent_claimed_paths`).
@@ -1137,6 +1149,15 @@ def list_torrents(cfg):
                         'category':      nt['category'],
                         'instance_id':   inst['id'],
                         'instance_name': inst.get('name', str(inst['id'])),
+                        # Prune's per-torrent figures (PRUNE §4). Read here,
+                        # not in `_norm_torrent`, which the scan runs on every
+                        # torrent and has no use for them.
+                        'state':         nt['state'],
+                        'uploaded':      _pick(t, 'uploaded', 'uploadedEver'),
+                        'seeding_time':  _pick(t, 'seeding_time', 'seedingTime'),
+                        'added_on':      _pick(t, 'added_on', 'addedOn'),
+                        'last_activity': _pick(t, 'last_activity', 'lastActivity'),
+                        'num_complete':  _pick(t, 'num_complete', 'numComplete'),
                     })
                 report['instances_ok'] += 1
             except Exception as e:

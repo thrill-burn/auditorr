@@ -565,15 +565,25 @@ export function WorkflowCrossLink({ text, linkLabel, count, onClick }) {
 // ── Empty / success state ─────────────────────────────────────────────────────
 // A line icon, not the 🎉 it used to be: the design system allows emoji only as
 // functional status glyphs in dense rows, never as decoration.
-export function EmptyState({ title, sub }) {
+// `icon="info"` is for a page that has nothing to show yet (not set up, no scan),
+// where the green check would read as all clear. `children` is its one action.
+export function EmptyState({ title, sub, icon = 'check', children }) {
   return (
     <div style={{ padding: '64px 0', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8, textAlign: 'center' }}>
-      <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="var(--green)" strokeWidth="1.75"
-        strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <circle cx="12" cy="12" r="10" /><path d="m9 12 2 2 4-4" />
-      </svg>
+      {icon === 'info' ? (
+        <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="var(--text-dim)" strokeWidth="1.75"
+          strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="10" /><path d="M12 16v-5" /><path d="M12 8h.01" />
+        </svg>
+      ) : (
+        <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="var(--green)" strokeWidth="1.75"
+          strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="10" /><path d="m9 12 2 2 4-4" />
+        </svg>
+      )}
       <div style={{ fontSize: 'var(--font-lg)', fontWeight: 700, color: 'var(--text)', marginTop: 6 }}>{title}</div>
       {sub && <div style={{ fontSize: 'var(--font-base)', color: 'var(--text-dim)', maxWidth: 420, lineHeight: 1.6 }}>{sub}</div>}
+      {children && <div style={{ marginTop: 10 }}>{children}</div>}
     </div>
   )
 }

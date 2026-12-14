@@ -79,6 +79,23 @@ DEFAULT_CONFIG = {
     'ARR_CONNECTIONS':    [],  # Optional multi-instance Sonarr/Radarr connections
     'ACQUIRE_DOWNLOAD_FROM': [],  # Indexer names to download from (Workflows)
     'ACQUIRE_SEEDING_ON':    [],  # Indexer names the file must also be on (Workflows)
+    # Prune (prompts/active/PRUNE.md). Plex is what turns it on: without a
+    # media server every title's watch history is unknown, and an unknown is
+    # never offered for deletion (P1).
+    'PLEX_URL':           '',
+    'PLEX_TOKEN':         '',
+    'PLEX_PATH':          '',   # The library's path as Plex sees it (inside its container)
+    'PLEX_LOCAL_PATH':    '',   # The same folder as auditorr sees it; blank = MEDIA_PATH
+    'TAUTULLI_URL':       '',   # Optional: every play, with completion; else Plex's history
+    'TAUTULLI_API_KEY':   '',
+    # Plex account ids whose plays count; None = everyone (nobody picked yet).
+    'PRUNE_WATCH_USERS':  None,
+    # {tracker: {'min_seed_days': n, 'counts': bool}}: a tracker's hit-and-run
+    # minimum (a unit is protected until every torrent on it has seeded that
+    # long), and whether its upload counts toward a title earning its keep.
+    'PRUNE_TRACKER_RULES': {},
+    'PRUNE_KEEP_LABEL':   'keep',  # A Plex label that keeps a title off the list
+    'PRUNE_KEEP_TAG':     'keep',  # A Sonarr/Radarr tag that does the same
 }
 
 # Ordered to match the four dashboard cards (and the config donut's segments).
@@ -93,6 +110,17 @@ EXTERNAL_URL_KEYS = (
     ('SONARR_EXTERNAL_URL', 'SONARR_URL',  'Sonarr External URL'),
     ('RADARR_EXTERNAL_URL', 'RADARR_URL',  'Radarr External URL'),
 )
+
+# Prune's media-server addresses. New keys, so a bad one is an error on save
+# (url_problem's rule for keys nothing is stored in yet).
+MEDIA_SERVER_URL_KEYS = (
+    ('PLEX_URL',     'Plex URL'),
+    ('TAUTULLI_URL', 'Tautulli URL'),
+)
+PRUNE_WATCH_USERS_MAX = 200
+PRUNE_TRACKER_RULES_MAX = 200
+PRUNE_MIN_SEED_DAYS_MAX = 3650
+PRUNE_LABEL_MAX_CHARS = 100
 
 # The API addresses. Checked on save too, but only as a warning — see
 # url_problem() for why an existing install must never be locked out of Config.
@@ -368,6 +396,13 @@ def init_db():
             CREATE TABLE IF NOT EXISTS app_meta (
                 key   TEXT PRIMARY KEY,
                 value TEXT NOT NULL
+            );
+            -- Prune's per-torrent upload history (PRUNE P7): one row per kept
+            -- day, a compressed map of registration → all-time upload holding
+            -- only what changed since the row before.
+            CREATE TABLE IF NOT EXISTS torrent_upload_points (
+                day  TEXT PRIMARY KEY,
+                data BLOB NOT NULL
             );
         ''')
         conn.commit()
@@ -817,6 +852,25 @@ def db_save_library_keys(keys, conn=None):
                   (_LIBRARY_KEYS_TAB, blob))
 
 
+def db_load_upload_points(conn=None):
+    """Prune's upload points, `[(iso day, blob)]` oldest first (PRUNE P7)."""
+    with _reading(conn) as c:
+        return [(r['day'], r['data']) for r in
+                c.execute('SELECT day, data FROM torrent_upload_points ORDER BY day').fetchall()]
+
+
+def db_apply_upload_point(plan, conn=None):
+    """Write `prune.plan_upload_point`'s plan: its points, then its deletes."""
+    if not plan:
+        return
+    with _writing(conn) as c:
+        for day, blob in plan.get('write', {}).items():
+            c.execute('INSERT OR REPLACE INTO torrent_upload_points (day, data) VALUES (?, ?)',
+                      (day, blob))
+        for day in plan.get('delete', ()):
+            c.execute('DELETE FROM torrent_upload_points WHERE day = ?', (day,))
+
+
 def db_load_library_keys(conn=None):
     """The previous scan's library keys as an `array('q')`, or `None` when there
     are none to read (a database from before they were stored): could not ask,
@@ -1050,6 +1104,50 @@ def validate_config(data):
         elif any(not isinstance(s, str) or len(s) > EXCLUSION_SUGGESTION_ID_MAX_CHARS for s in dismissed):
             errors.append(f"EXCLUSION_SUGGESTIONS_DISMISSED entries must be strings of at most "
                           f"{EXCLUSION_SUGGESTION_ID_MAX_CHARS} characters")
+
+    for key, label in MEDIA_SERVER_URL_KEYS:
+        problem = url_problem(label, data.get(key))
+        if problem:
+            errors.append(problem)
+
+    users = data.get('PRUNE_WATCH_USERS')
+    if users is not None:
+        if not isinstance(users, list):
+            errors.append("PRUNE_WATCH_USERS must be a list or null")
+        elif len(users) > PRUNE_WATCH_USERS_MAX:
+            errors.append(f"PRUNE_WATCH_USERS must not exceed {PRUNE_WATCH_USERS_MAX} entries")
+        elif any(not isinstance(u, (str, int)) or isinstance(u, bool) or len(str(u)) > 40
+                 for u in users):
+            errors.append("PRUNE_WATCH_USERS entries must be account ids")
+
+    rules = data.get('PRUNE_TRACKER_RULES')
+    if rules is not None:
+        if not isinstance(rules, dict):
+            errors.append("PRUNE_TRACKER_RULES must be an object")
+        elif len(rules) > PRUNE_TRACKER_RULES_MAX:
+            errors.append(f"PRUNE_TRACKER_RULES must not exceed {PRUNE_TRACKER_RULES_MAX} trackers")
+        else:
+            for name, rule in rules.items():
+                if not isinstance(name, str) or not name or len(name) > 200:
+                    errors.append("PRUNE_TRACKER_RULES keys must be tracker names")
+                    break
+                if not isinstance(rule, dict):
+                    errors.append(f"PRUNE_TRACKER_RULES[{name}] must be an object")
+                    break
+                days = rule.get('min_seed_days', 0)
+                if isinstance(days, bool) or not isinstance(days, (int, float)) \
+                        or not (0 <= days <= PRUNE_MIN_SEED_DAYS_MAX):
+                    errors.append(f"PRUNE_TRACKER_RULES[{name}].min_seed_days must be "
+                                  f"0 to {PRUNE_MIN_SEED_DAYS_MAX}")
+                    break
+                if not isinstance(rule.get('counts', True), bool):
+                    errors.append(f"PRUNE_TRACKER_RULES[{name}].counts must be true or false")
+                    break
+
+    for key in ('PRUNE_KEEP_LABEL', 'PRUNE_KEEP_TAG'):
+        val = data.get(key)
+        if val is not None and (not isinstance(val, str) or len(val) > PRUNE_LABEL_MAX_CHARS):
+            errors.append(f"{key} must be text of at most {PRUNE_LABEL_MAX_CHARS} characters")
 
     presets = data.get('MEDIA_SERVER_EXCLUSION_PRESETS')
     if presets is not None:

@@ -178,6 +178,46 @@ a split library behind a proxy links correctly per instance.
 
 ---
 
+## Media Server (Prune)
+
+[Prune](workflows.md#prune) needs to know who watched what. Plex says which
+movies and shows it has and where their files are; Tautulli, if you use it,
+adds every play with how far it got. Prune is off until Plex has an address and
+a token, and its list comes from the next scan after that.
+
+| Setting | Meaning |
+| --- | --- |
+| **Plex URL** | e.g. `http://192.168.1.10:32400`. |
+| **Plex Token** | Plex's `X-Plex-Token`. Plex's support article *Finding an authentication token* shows where it is. |
+| **Plex Media Path** | Your library folder as Plex sees it, if it differs from auditorr's (Plex in its own container, say). |
+| **Auditorr Media Path** | The same folder inside auditorr. Blank means the Media Path. |
+| **Tautulli URL / API Key** | Optional. Without Tautulli, plays come from Plex's own history, which records finished plays only, so *Abandoned* and *In progress* can't be told apart from never played. The key is under Settings → Web Interface in Tautulli. |
+| **Keep Label in Plex / Keep Tag in Sonarr/Radarr** | A title with this Plex label or arr tag is never a candidate. `keep` by default. |
+
+**Test Plex and Tautulli** checks both, and lists each Plex library folder
+with the folder auditorr reads it as, and whether it's there. A folder that
+isn't found means the two path fields don't match yet; every title under it
+would read *Unknown* on the Prune page.
+
+**Whose plays count.** *Everyone*, or *The accounts I pick*: load the accounts
+and tick the people whose watching should keep a title, leaving out a guest or
+an account that only samples things. Until you tick someone, everyone's plays
+count. The accounts come from Tautulli when it's set up, and from Plex
+otherwise; if you switch between them, pick again. Account names are shown on
+this card and nowhere else, and never go into the debug report.
+
+**Trackers.** Each tracker from your last scan, with:
+
+- **Seed at least … days**: a title whose torrent on that tracker hasn't
+  seeded this long is protected (*Seed time owed*). Set it to your tracker's
+  hit-and-run rule.
+- **Upload counts**: untick a tracker whose upload shouldn't count toward a
+  title earning its keep.
+
+Save with the page's Save button, like every other setting.
+
+---
+
 ## Health Score
 
 The score is out of 100, split across four components:

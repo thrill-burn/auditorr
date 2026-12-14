@@ -325,7 +325,7 @@ class _HashIndex:
         return i < hi and self._h[i] == v
 
 
-def fetch_arr_managed_paths(cfg):
+def fetch_arr_managed_paths(cfg, units=None):
     """`(paths, check)`: every file the configured arrs hold, as `ManagedPaths`.
 
     For the library map's Unmanaged state (2026-11-14): a library file that
@@ -346,6 +346,12 @@ def fetch_arr_managed_paths(cfg):
     arr call); otherwise each instance's paths go straight into the hashes,
     a Sonarr series at a time (`_fetch_*_media`'s `sink`), mapped to local
     paths as the index maps them.
+
+    `units`, when a `prune.UnitIndex`, also gets each file's Prune unit (a
+    Radarr movie, or a Sonarr series and Sonarr's own season) and its
+    `dateAdded` (PRUNE P5). The cached snapshot carries no `dateAdded`, so with
+    `units` the arrs are always asked. `units` is frozen before this returns
+    `'ok'`, and left as it is otherwise (the scan then reads nothing from it).
     """
     try:
         conns = normalize_arr_connections(cfg)
@@ -355,7 +361,7 @@ def fetch_arr_managed_paths(cfg):
     if not conns:
         return None, 'none'
     snap = _arr_media_index_cache.get('snapshot')
-    if snap is not None and (time.monotonic() - snap[0]) < _ARR_MEDIA_INDEX_TTL:
+    if units is None and snap is not None and (time.monotonic() - snap[0]) < _ARR_MEDIA_INDEX_TTL:
         if snap[2]:
             return None, 'unreachable'
         return ManagedPaths(media_path_key(r['path']) for r in snap[1] if r.get('path')), 'ok'
@@ -364,17 +370,26 @@ def fetch_arr_managed_paths(cfg):
         arr_root = conn.get('media_path', '')
         local_root = conn.get('local_media_path', '') or cfg.get('MEDIA_PATH', '')
 
-        def sink(path, arr_root=arr_root, local_root=local_root):
-            paths.add_key(media_path_key(_replace_path_prefix(path, arr_root, local_root)))
+        if units is None:
+            def sink(path, arr_root=arr_root, local_root=local_root):
+                paths.add_key(media_path_key(_replace_path_prefix(path, arr_root, local_root)))
+        else:
+            def sink(path, arr_id, season, added, arr_root=arr_root, local_root=local_root,
+                     head=(conn['id'], conn['service']), add=units.add):
+                key = media_path_key(_replace_path_prefix(path, arr_root, local_root))
+                paths.add_key(key)
+                add(key, head, arr_id, season, added)
         try:
             fetch = _fetch_radarr_media if conn['service'] == 'radarr' else _fetch_sonarr_media
-            _rows, partial = fetch(conn, sink=sink)
+            _rows, partial = fetch(conn, sink=sink, detail=units is not None)
         except Exception as e:
             log.warning("Could not ask %s which files it holds: %s", conn['id'], type(e).__name__)
             return None, 'unreachable'
         if partial:
             return None, 'unreachable'
     paths.freeze()
+    if units is not None:
+        units.freeze()
     return paths, 'ok'
 
 
@@ -2262,7 +2277,7 @@ def _path_norm(path):
     return str(path or '').replace('\\', '/').replace('//', '/')
 
 
-def _fetch_radarr_media(conn, sink=None):
+def _fetch_radarr_media(conn, sink=None, detail=False):
     """(rows, partial) — Radarr needs one call, so `partial` is always None.
 
     The tuple exists for symmetry with `_fetch_sonarr_media`, which needs one
@@ -2271,6 +2286,8 @@ def _fetch_radarr_media(conn, sink=None):
 
     With `sink`, each file's path goes to it as it's read and `rows` is empty:
     the scan's Unmanaged stamp wants paths alone (`fetch_arr_managed_paths`).
+    With `detail` too, the sink gets `(path, movie id, None, dateAdded)`, a
+    Prune unit (PRUNE P5).
     """
     rows = []
     for movie in _arr_get(conn['base_url'], conn['api_key'], '/api/v3/movie', timeout=_ARR_LIST_TIMEOUT):
@@ -2279,7 +2296,10 @@ def _fetch_radarr_media(conn, sink=None):
         if not path:
             continue
         if sink is not None:
-            sink(path)
+            if detail:
+                sink(path, movie.get('id'), None, movie_file.get('dateAdded') or '')
+            else:
+                sink(path)
             continue
         q_outer = movie_file.get('quality') or {}
         q_inner = q_outer.get('quality') or {}
@@ -2307,11 +2327,13 @@ def _fetch_radarr_media(conn, sink=None):
     return rows, None
 
 
-def _fetch_sonarr_media(conn, sink=None):
+def _fetch_sonarr_media(conn, sink=None, detail=False):
     """(rows, partial) — episode-file records for one Sonarr instance.
 
     With `sink`, each file's path goes to it a series at a time and `rows` is
-    empty, as `_fetch_radarr_media`'s does.
+    empty, as `_fetch_radarr_media`'s does. With `detail` too, the sink gets
+    `(path, series id, Sonarr's seasonNumber, dateAdded)` (PRUNE P5): the season
+    is Sonarr's own, never the filename's (B8).
 
     `partial` is None when every series was read, else
     `{'failed': n, 'total': m}`. One unreachable series must not discard the
@@ -2333,6 +2355,9 @@ def _fetch_sonarr_media(conn, sink=None):
     def _fetch_episode_files(series, series_id):
         episode_files = _arr_get(base_url, api_key, f'/api/v3/episodefile?seriesId={series_id}')
         if sink is not None:
+            if detail:
+                return [(f['path'], series_id, f.get('seasonNumber'), f.get('dateAdded') or '')
+                        for f in episode_files if f.get('path')]
             return [f['path'] for f in episode_files if f.get('path')]
         rows = []
         for episode_file in episode_files:
@@ -2379,8 +2404,12 @@ def _fetch_sonarr_media(conn, sink=None):
             try:
                 got = future.result()
                 if sink is not None:
-                    for path in got:
-                        sink(path)
+                    if detail:
+                        for args in got:
+                            sink(*args)
+                    else:
+                        for path in got:
+                            sink(path)
                 else:
                     all_rows.extend(got)
             except Exception as e:
@@ -2570,8 +2599,11 @@ def _arr_titles_snapshot(cfg, force=False):
     The media index only contains items that HAVE files — this list is what lets
     Triage distinguish "in the library but never imported" from "not in the
     library at all". Rows are [{service, connection_id, arr_id, title,
-    title_slug, year, has_file, alt_titles, folder, status, runtime, poster}],
-    plus `network` and `season_count` on a series and `studio` on a movie.
+    title_slug, year, has_file, alt_titles, folder, status, monitored, tags,
+    runtime, poster}], plus `network` and `season_count` on a series and
+    `studio` on a movie. `tags` is the arr's tag ids as a tuple (an empty one
+    is shared, so most rows pay nothing for it); `monitored` and `tags` are
+    Prune's (a keep tag, PRUNE §4).
 
     `alt_titles` is the arr's own `alternateTitles` — see `title_alias_keys`.
     It rides the listing both services already return, so it costs no extra
@@ -2605,6 +2637,8 @@ def _arr_titles_snapshot(cfg, force=False):
                         'alt_titles':    _alt_titles(m),
                         'folder':        _arr_item_folder(conn, cfg, m),
                         'status':        m.get('status') or '',
+                        'monitored':     bool(m.get('monitored')),
+                        'tags':          tuple(m.get('tags') or ()),
                         'studio':        m.get('studio') or '',
                         'runtime':       m.get('runtime') or 0,
                         'poster':        _poster_path(m),
@@ -2623,6 +2657,8 @@ def _arr_titles_snapshot(cfg, force=False):
                         'alt_titles':    _alt_titles(s),
                         'folder':        _arr_item_folder(conn, cfg, s),
                         'status':        s.get('status') or '',
+                        'monitored':     bool(s.get('monitored')),
+                        'tags':          tuple(s.get('tags') or ()),
                         'network':       s.get('network') or '',
                         'season_count':  stats.get('seasonCount'),
                         'runtime':       s.get('runtime') or 0,
@@ -2636,6 +2672,24 @@ def _arr_titles_snapshot(cfg, force=False):
     snap = (now, rows, tuple(errors))
     _arr_titles_cache['snapshot'] = snap
     return snap
+
+
+def fetch_arr_tag_labels(cfg):
+    """`{connection id: {tag id: label}}` for every arr, `None` for one that didn't answer.
+
+    Prune's keep tag (PRUNE §4) is a label the user typed; the title rows carry
+    the arr's tag ids. One call per instance, asked when Prune's page loads.
+    """
+    out = {}
+    for conn in normalize_arr_connections(cfg):
+        try:
+            tags = _arr_get(conn['base_url'], conn['api_key'], '/api/v3/tag')
+            out[conn['id']] = {t.get('id'): str(t.get('label') or '') for t in tags or []
+                               if isinstance(t, dict)}
+        except Exception as e:
+            log.warning("Could not read %s's tags: %s", conn['id'], type(e).__name__)
+            out[conn['id']] = None
+    return out
 
 
 def fetch_arr_all_titles(cfg, force=False):

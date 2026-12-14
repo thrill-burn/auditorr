@@ -39,6 +39,7 @@ from db import (
     db_get_latest_upload_snapshot,
     db_save_audit,
     db_get_meta, db_set_meta, db_update_meta, db_delete_meta,
+    db_load_upload_points,
 )
 from state import (
     get_state, set_state, try_start_scanning,
@@ -820,6 +821,10 @@ def handle_config():
                 ),
                 'ACQUIRE_DOWNLOAD_FROM': [s for s in data.get('ACQUIRE_DOWNLOAD_FROM', existing.get('ACQUIRE_DOWNLOAD_FROM', [])) if isinstance(s, str)],
                 'ACQUIRE_SEEDING_ON':    [s for s in data.get('ACQUIRE_SEEDING_ON',    existing.get('ACQUIRE_SEEDING_ON',    [])) if isinstance(s, str)],
+                # Prune's keys (PRUNE). Each falls back to the stored value, as
+                # the link addresses do: a save from a bundle that predates them
+                # must not switch Prune off or forget whose plays count.
+                **_prune_config(data, existing),
             }
         except (ValueError, TypeError) as e:
             return jsonify({"status": "error", "message": f"Invalid value: {e}"}), 400
@@ -885,7 +890,50 @@ def handle_config():
             {**c, 'api_key': '__stored__'} if c.get('api_key') else c
             for c in cfg['ARR_CONNECTIONS']
         ]
+    for key in ('PLEX_TOKEN', 'TAUTULLI_API_KEY'):
+        if cfg.get(key):
+            cfg[key] = '__stored__'
     return jsonify(cfg)
+
+
+def _prune_config(data, existing):
+    """Prune's config keys from a POST, each falling back to the stored value.
+
+    A secret arrives blank or as `__stored__` when the page didn't change it, so
+    either keeps the stored one. `PRUNE_WATCH_USERS` is None (everyone) or a list
+    of account ids as strings; the tracker rules are cast to their two fields."""
+    def text(key):
+        return str(data.get(key, existing.get(key, DEFAULT_CONFIG[key])) or '').strip()
+
+    def secret(key):
+        val = data.get(key)
+        if val and val != '__stored__':
+            return str(val).strip()
+        return existing.get(key, '')
+    users = data.get('PRUNE_WATCH_USERS', existing.get('PRUNE_WATCH_USERS'))
+    if isinstance(users, list):
+        users = [str(u) for u in users if isinstance(u, (str, int)) and not isinstance(u, bool)]
+    else:
+        users = None
+    rules_in = data.get('PRUNE_TRACKER_RULES', existing.get('PRUNE_TRACKER_RULES') or {})
+    rules = {}
+    if isinstance(rules_in, dict):
+        for name, rule in rules_in.items():
+            if isinstance(name, str) and isinstance(rule, dict):
+                rules[name] = {'min_seed_days': int(rule.get('min_seed_days') or 0),
+                               'counts': bool(rule.get('counts', True))}
+    return {
+        'PLEX_URL':          text('PLEX_URL'),
+        'PLEX_TOKEN':        secret('PLEX_TOKEN'),
+        'PLEX_PATH':         text('PLEX_PATH'),
+        'PLEX_LOCAL_PATH':   text('PLEX_LOCAL_PATH'),
+        'TAUTULLI_URL':      text('TAUTULLI_URL'),
+        'TAUTULLI_API_KEY':  secret('TAUTULLI_API_KEY'),
+        'PRUNE_WATCH_USERS': users,
+        'PRUNE_TRACKER_RULES': rules,
+        'PRUNE_KEEP_LABEL':  text('PRUNE_KEEP_LABEL'),
+        'PRUNE_KEEP_TAG':    text('PRUNE_KEEP_TAG'),
+    }
 
 
 def _merge_arr_connection_secrets(incoming, existing):
@@ -5830,6 +5878,200 @@ def _grab_failure(e, service, guid):
     if 'requested release in cache' in msg.lower() or (e.code == 404 and not parsed):
         out['code'] = 'stale_release'
     return jsonify(out), 400
+
+
+# ---------------------------------------------------------------------------
+# Prune (PRUNE, prompts/active/PRUNE.md): the page's facts, built by a job
+# ---------------------------------------------------------------------------
+#
+# Opening the page asks Plex (its library and every play), the arrs (titles and
+# tags) and the client (every registration, live): tens of seconds on a large
+# library. So a GET starts one job and answers its progress, and the page polls
+# until the answer is in. The answer is kept for `_PRUNE_CACHE_SECS`, and for
+# as long as the scan, the Plex setup and the viewers it was built from stay
+# the same: a scan's `audit_complete` reloads the page and builds it again.
+# There's no refresh button, by the app's rule.
+
+_prune_job = {'job': None}
+_prune_lock = threading.Lock()
+_PRUNE_CACHE_SECS = 600
+_PRUNE_CONFIG_KEYS = ('MEDIA_PATH', 'PLEX_URL', 'PLEX_PATH', 'PLEX_LOCAL_PATH', 'TAUTULLI_URL',
+                      'PRUNE_WATCH_USERS', 'PRUNE_KEEP_LABEL', 'PRUNE_KEEP_TAG', 'TORRENT_SOURCE')
+
+
+def _prune_cache_key(cfg):
+    gen = db_get_meta('audit_generation') or {}
+    secrets_set = [bool(cfg.get('PLEX_TOKEN')), bool(cfg.get('TAUTULLI_API_KEY'))]
+    return json.dumps([gen.get('id'), secrets_set] + [cfg.get(k) for k in _PRUNE_CONFIG_KEYS],
+                      sort_keys=True, default=str)
+
+
+def _prune_build(cfg, phase):
+    """The page's answer (see `prune.join_watch`, `prune.torrent_facts`)."""
+    import prune
+    import watch
+    from arr import fetch_arr_tag_labels
+    base = {'status': 'success', 'enabled': prune.prune_enabled(cfg)}
+    if not base['enabled']:
+        return base
+    phase('scan')
+    row = db_load_file_results('prune')
+    if not isinstance(row, dict) or not row.get('version') or not row.get('enabled'):
+        # Before the first scan with Plex set up: the scan builds the row only then.
+        return {**base, 'unavailable': 'no_scan'}
+    if row.get('unavailable'):
+        return {**base, 'unavailable': row['unavailable']}
+    gen = db_get_meta('audit_generation') or {}
+
+    phase('arr')
+    titles, title_errors = fetch_arr_all_titles_result(cfg)
+    tag_labels = fetch_arr_tag_labels(cfg) if str(cfg.get('PRUNE_KEEP_TAG') or '').strip() else {}
+
+    watch_out = {'source': watch.history_source(cfg), 'ok': False}
+    per = None
+    try:
+        phase('plex')
+        lib = watch.library(cfg, progress=lambda d, t: phase('plex', d, t))
+        phase('plays')
+        src, plays, viewers = watch.plays(cfg, progress=lambda d, t: phase('plays', d, t))
+        _allowed, ignored = watch.viewer_filter(cfg)
+        per, counts = prune.join_watch(cfg, row, titles, tag_labels, lib, plays,
+                                       lambda p: watch.local_path(cfg, p))
+        first = min((p['at'] for p in plays), default=None)
+        watch_out = {'source': src, 'ok': True, 'viewers': viewers, 'picks_ignored': ignored,
+                     'first_play': first // 86400 if first is not None else None,
+                     'movies': len(lib['movies']), 'shows': len(lib['shows']), **counts}
+    except watch.WatchError as e:
+        watch_out['message'] = str(e)
+    except Exception as e:
+        log.warning("Prune: the watch history could not be read: %s", type(e).__name__)
+        watch_out['message'] = f'Unexpected error ({type(e).__name__})'
+
+    phase('client')
+    live_rows, torrents_out = None, {'ok': False}
+    try:
+        rows, report = sources.list_torrents_detailed(cfg)
+        failed = (report or {}).get('instances_failed') or []
+        if failed:
+            torrents_out['message'] = (f'{len(failed)} client instances did not answer' if len(failed) > 1
+                                       else 'A client instance did not answer')
+        else:
+            live_rows, torrents_out = rows, {'ok': True}
+    except Exception as e:
+        log.warning("Prune: the client could not be listed: %s", type(e).__name__)
+        torrents_out['message'] = 'The torrent client could not be listed'
+    today = datetime.now().date()
+    groups, first_day = prune.torrent_facts(row, live_rows, db_load_upload_points(), today)
+    trackers = sorted({r['tracker'] for g in groups for r in g['regs'] if r.get('tracker')})
+    rules = cfg.get('PRUNE_TRACKER_RULES') or {}
+    return {
+        **base,
+        'generated_at': int(time.time()),
+        'today':        today.toordinal() - datetime(1970, 1, 1).date().toordinal(),
+        'scan_at':      gen.get('id'),
+        'arr':          {'ok': not title_errors,
+                         'failed': [e.get('name') or e.get('connection_id') for e in title_errors]},
+        'watch':        watch_out,
+        'torrents':     torrents_out,
+        'uploads':      {'first_day': first_day, 'windows': list(prune.UPLOAD_WINDOWS)},
+        'trackers':     trackers,
+        'tracker_rules': {t: rules[t] for t in trackers if t in rules},
+        'units':        prune.unit_rows(row, titles, per,
+                                        {c['id']: link_base(c) for c in normalize_arr_connections(cfg)}),
+        'groups':       groups,
+    }
+
+
+def _prune_run(job, cfg):
+    def phase(name, done=None, total=None):
+        job['phase'], job['done'], job['total'] = name, done, total
+    try:
+        job['result'] = _prune_build(cfg, phase)
+        job['state'] = 'done'
+    except Exception as e:
+        log.warning("Prune: the page's job failed: %s", type(e).__name__)
+        job['state'] = 'error'
+        job['message'] = f'Could not build the list ({type(e).__name__})'
+    finally:
+        job['finished_at'] = time.monotonic()
+        malloc_trim()
+
+
+@app.route('/api/workflows/prune')
+@require_auth
+def workflows_prune():
+    """Prune's facts, or the job building them (`{state: 'running', phase, done, total}`).
+
+    A fresh answer for the same scan and setup is served as it is. Otherwise a
+    job is started (one at a time) and the page polls this until it's done.
+    """
+    cfg = db_load_config()
+    key = _prune_cache_key(cfg)
+    now = time.monotonic()
+    with _prune_lock:
+        job = _prune_job['job']
+        if job is not None and job['state'] == 'running':
+            return jsonify({'status': 'success', 'state': 'running', 'phase': job['phase'],
+                            'done': job['done'], 'total': job['total']})
+        if job is not None and job['key'] == key and job['state'] == 'done' \
+                and now - job['finished_at'] < _PRUNE_CACHE_SECS:
+            return jsonify({**job['result'], 'state': 'done'})
+        if job is not None and job['key'] == key and job['state'] == 'error' \
+                and request.args.get('retry') != '1':
+            return jsonify({'status': 'error', 'state': 'error', 'message': job['message']}), 502
+        job = {'key': key, 'state': 'running', 'phase': 'start', 'done': None, 'total': None,
+               'started_at': now, 'finished_at': None, 'result': None, 'message': None}
+        _prune_job['job'] = job
+    threading.Thread(target=_prune_run, args=(job, cfg), daemon=True).start()
+    return jsonify({'status': 'success', 'state': 'running', 'phase': 'start',
+                    'done': None, 'total': None})
+
+
+def _media_server_cfg(data):
+    """The config with the form's media-server fields over it, secrets kept when
+    the form sends them blank or `__stored__` (a test before saving)."""
+    cfg = db_load_config()
+    for k in ('PLEX_URL', 'PLEX_PATH', 'PLEX_LOCAL_PATH', 'TAUTULLI_URL', 'MEDIA_PATH'):
+        if k in data:
+            cfg[k] = str(data.get(k) or '').strip()
+    for k in ('PLEX_TOKEN', 'TAUTULLI_API_KEY'):
+        v = data.get(k)
+        if v and v != '__stored__':
+            cfg[k] = str(v).strip()
+    return cfg
+
+
+@app.route('/api/workflows/prune/test', methods=['POST'])
+@require_auth
+def workflows_prune_test():
+    """Config's test for Plex and Tautulli (`watch.test_connection`)."""
+    import watch
+    cfg = _media_server_cfg(request.json or {})
+    for key, label in (('PLEX_URL', 'Plex URL'), ('TAUTULLI_URL', 'Tautulli URL')):
+        problem = url_problem(label, cfg.get(key))
+        if problem:
+            return jsonify({'status': 'error', 'message': problem}), 400
+    if not watch.configured(cfg):
+        return jsonify({'status': 'error', 'message': 'Plex needs an address and a token'}), 400
+    return jsonify({'status': 'success', **watch.test_connection(cfg)})
+
+
+@app.route('/api/workflows/prune/accounts', methods=['POST'])
+@require_auth
+def workflows_prune_accounts():
+    """Every account the history source knows, for Config's viewer picks.
+
+    Names are personal: this answers the page and nothing else, and nothing
+    here is logged."""
+    import watch
+    cfg = _media_server_cfg(request.json or {})
+    if not watch.configured(cfg):
+        return jsonify({'status': 'error', 'message': 'Plex needs an address and a token'}), 400
+    try:
+        source, accounts = watch.accounts(cfg)
+    except watch.WatchError as e:
+        return jsonify({'status': 'error', 'message': str(e)}), 502
+    return jsonify({'status': 'success', 'source': source, 'accounts': accounts})
 
 
 # Generate runs, keyed by id (B4). This was one process-wide slot: navigating

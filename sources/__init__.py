@@ -961,7 +961,8 @@ def _source(cfg):
     return cfg.get('TORRENT_SOURCE', 'qbit')
 
 
-def fetch_file_map(cfg, unresolved_roots=None, fallback_roots=None, save_scope=None):
+def fetch_file_map(cfg, unresolved_roots=None, fallback_roots=None, save_scope=None,
+                   claims=None):
     """(file_map, sorted_trackers, tracker_snapshot, report).
 
     `report` is a `new_source_report` dict describing how completely the client
@@ -988,12 +989,19 @@ def fetch_file_map(cfg, unresolved_roots=None, fallback_roots=None, save_scope=N
     and `unknown`, true when an instance's preferences or categories didn't
     load. Empty-folder detection (C27) never offers one of those, and offers
     nothing when it's unknown.
+
+    `claims`, when a `prune.ClaimGroups`, gets every registration (its key,
+    all-time upload and hosts) and is told each time a path is claimed by a
+    second registration, so Prune knows which torrents share a file (PRUNE P4).
+    Nothing is added to the file map, so a scan without it pays nothing.
     """
     if _source(cfg) == 'qui':
         return _qui_fetch_file_map(cfg, unresolved_roots=unresolved_roots,
-                                   fallback_roots=fallback_roots, save_scope=save_scope)
+                                   fallback_roots=fallback_roots, save_scope=save_scope,
+                                   claims=claims)
     return _qbit_fetch_file_map(cfg, unresolved_roots=unresolved_roots,
-                                fallback_roots=fallback_roots, save_scope=save_scope)
+                                fallback_roots=fallback_roots, save_scope=save_scope,
+                                claims=claims)
 
 
 def test_connection(payload):

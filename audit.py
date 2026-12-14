@@ -28,10 +28,12 @@ from db import (
     db_save_file_results, db_prepare_file_results,
     db_save_file_signatures, db_load_file_signatures, db_prepare_file_signatures,
     db_save_library_keys, db_load_library_keys,
+    db_load_upload_points, db_apply_upload_point,
     db_get_meta, db_set_meta, db_update_meta, db_delete_meta,
     db_publish, EXCLUSION_PATTERN_MAX_CHARS,
 )
 import rounds
+import prune
 from state import get_state, set_state, update_progress
 from debug import (process_rss_mb, container_memory, host_available_mb, malloc_trim,
                    reset_peak_rss, peak_rss_since_reset_mb, rss_and_peak_mb)
@@ -96,7 +98,7 @@ EMPTY_DIR_GRACE_SECS = 600
 _NO_TRACKERS = frozenset()
 
 
-def _walk_directory(base_path, source_label, inode_map, qbit_file_map, scanned_so_far, total_files, exclusion_patterns=None, total_ref=None, compiled_exclusions=None, walk_report=None, empty_dirs=None, protected_dirs=None):
+def _walk_directory(base_path, source_label, inode_map, qbit_file_map, scanned_so_far, total_files, exclusion_patterns=None, total_ref=None, compiled_exclusions=None, walk_report=None, empty_dirs=None, protected_dirs=None, claims=None):
     # Returns an ordered list of file_keys (one per filesystem entry, including
     # cross-seed duplicates) instead of full record dicts. Per-file metadata
     # (rel_path, size, excluded) is folded directly into inode_map to
@@ -286,6 +288,15 @@ def _walk_directory(base_path, source_label, inode_map, qbit_file_map, scanned_s
                         info['torrent_rel_path'] = rel_path
                         info['torrent_excluded'] = excluded
                     if qbit_info:
+                        if claims is not None and claimed_before:
+                            # A second claimed path to one inode: a cross-seed
+                            # by a distinct hardlink. Its registration and the
+                            # inode's go together (PRUNE P4). Before the merge
+                            # below moves the inode's hash to the healthier one.
+                            claims.union(
+                                sources.registration_key(info['instance_id'], info['hash']),
+                                sources.registration_key(qbit_info.get('instance_id'),
+                                                         qbit_info.get('hash', '')))
                         if info['trackers'] is _NO_TRACKERS:
                             info['trackers'] = set(qbit_info['trackers'])
                         else:
@@ -3554,8 +3565,65 @@ def _record_source_anomaly(anomaly, trigger, cfg, scan_start, persist=True):
 _ARR_PATHS_WAIT = 60
 
 
-def _ask_arrs_meanwhile(cfg):
+def _prune_unit_sums(prune_on, arr_check, claims, units, inode_map, duplicate_map, media_root):
+    """Prune's pass over the inode map (PRUNE P3), while the scan still holds it.
+
+    None when there's no row to build: Prune off, an arr that didn't answer in
+    full (R1), or the pass failed, which is logged and which
+    `_prune_scan_pieces` reads as a row that couldn't be built."""
+    if not prune_on or arr_check != 'ok':
+        return None
+    try:
+        return prune.unit_sums(inode_map, duplicate_map, claims, units, media_root)
+    except Exception as e:
+        log.warning("Prune: could not sum its units: %s", type(e).__name__)
+        return None
+
+
+def _prune_scan_pieces(cfg, prune_on, claims, units, arr_check, sums, aliases):
+    """`(row, upload plan)` for the publish (PRUNE), once the scan has dropped
+    the inode map, so none of it adds to the scan's peak. With Prune off, a stub
+    row and no plan, at no cost. With the arrs not all answering, a row that
+    says so (the page reads it as "couldn't check", R1), but the upload point is
+    still taken: it's the client's, and a day missed is a day the windows can't
+    see. Today's point is looked for before any total is hashed: most scans
+    aren't the day's first."""
+    if not prune_on:
+        return {'version': prune.PRUNE_ROW_VERSION, 'enabled': False}, None
+    plan = None
+    try:
+        today = datetime.now().date()
+        stored = db_load_upload_points()
+        if not any(day == today.isoformat() for day, _blob in stored):
+            plan = prune.plan_upload_point(today, prune.current_totals(claims), stored)
+        del stored
+    except Exception as e:
+        log.warning("Prune: could not take today's upload point: %s", type(e).__name__)
+    if arr_check != 'ok':
+        return {'version': prune.PRUNE_ROW_VERSION, 'enabled': True,
+                'unavailable': 'arr_' + str(arr_check)}, plan
+    if sums is None:
+        return {'version': prune.PRUNE_ROW_VERSION, 'enabled': True,
+                'unavailable': 'error'}, plan
+    t0 = time.monotonic()
+    try:
+        row, stats = prune.build_prune_row(sums, claims, units, aliases=aliases)
+    except Exception as e:
+        log.warning("Prune: could not build its row: %s", type(e).__name__)
+        return {'version': prune.PRUNE_ROW_VERSION, 'enabled': True,
+                'unavailable': 'error'}, plan
+    row['enabled'] = True
+    log.info("Prune: %d unit(s) in %d group(s), %d registration(s), %d file(s) joined, "
+             "%.2fs + %.2fs", stats['units'], stats['groups'], stats['registrations'],
+             stats['joined_files'], sums.secs, time.monotonic() - t0)
+    return row, plan
+
+
+def _ask_arrs_meanwhile(cfg, units=None):
     """Start `arr.fetch_arr_managed_paths` on a thread; return `(answer, still_asking)`.
+
+    `units`, a `prune.UnitIndex` when Prune is on, is filled on the same thread
+    (PRUNE P5), so the unit of each file costs the scan no wall time.
 
     The scan asks while it walks the disk: the arrs usually answer well inside
     the walks, so the stamp costs it no time unless the arrs are
@@ -3574,7 +3642,8 @@ def _ask_arrs_meanwhile(cfg):
     def run():
         start, got = time.monotonic(), None
         try:
-            got = fetch_arr_managed_paths(cfg)
+            got = (fetch_arr_managed_paths(cfg) if units is None
+                   else fetch_arr_managed_paths(cfg, units=units))
         except Exception as e:
             log.warning("Could not ask the arrs which files they hold: %s", type(e).__name__)
         # One assignment, so `answer()` reads the answer and its time together.
@@ -3656,7 +3725,12 @@ def run_audit_process(trigger=None, persist_source_errors=True):
     try:
         # The arrs' file paths, for the library map's Unmanaged stamp, asked
         # while the disk is walked.
-        arr_answer, arr_asking = _ask_arrs_meanwhile(cfg)
+        # Prune (PRUNE P4/P5): which torrents share a file, and each arr file's
+        # unit, recorded only when Prune is on; a scan without it pays nothing.
+        prune_on = prune.prune_enabled(cfg)
+        claims = prune.ClaimGroups() if prune_on else None
+        units = prune.UnitIndex() if prune_on else None
+        arr_answer, arr_asking = _ask_arrs_meanwhile(cfg, units=units)
         # Save roots of listings that failed with nothing found on disk — in
         # memory only, never on the persisted report (see `unverified_spec`).
         unresolved_roots = []
@@ -3665,9 +3739,10 @@ def run_audit_process(trigger=None, persist_source_errors=True):
         # The folders the client saves into (C27). A backend that asked sets
         # `unknown`; one that never touched it reads as unknown, never as "none".
         save_scope = {'dirs': set()}
+        fetch_extra = {'claims': claims} if claims is not None else {}
         qbit_file_map, trackers, tracker_snapshot, source_report = sources.fetch_file_map(
             cfg, unresolved_roots=unresolved_roots, fallback_roots=fallback_roots,
-            save_scope=save_scope)
+            save_scope=save_scope, **fetch_extra)
         empty_dirs = [] if save_scope.get('unknown') is False else None
         set_state(source_file_count=len(qbit_file_map))
         # Everything downstream treats "no client entry for this path" as proof
@@ -3698,7 +3773,8 @@ def run_audit_process(trigger=None, persist_source_errors=True):
             exclusion_patterns=exclusion_patterns, total_ref=total_ref,
             compiled_exclusions=compiled_excl, walk_report=filesystem['torrents'],
             empty_dirs=empty_dirs,
-            protected_dirs=protected_dirs(save_scope['dirs'], cfg.get('LOCAL_PATH', '')))
+            protected_dirs=protected_dirs(save_scope['dirs'], cfg.get('LOCAL_PATH', '')),
+            claims=claims)
         del save_scope
         # The blackout rule needs the disk side — "the client claims nothing
         # while LOCAL_PATH holds files" — so it runs at the first point that
@@ -3763,8 +3839,18 @@ def run_audit_process(trigger=None, persist_source_errors=True):
             unmanaged=unmanaged_test(managed, cfg.get('MEDIA_PATH', '')) if managed is not None else None,
             counts=stamp_counts, torrent_folders=torrent_folders, unlinked_keys=unlinked_keys)
         del managed
+        # Prune's units (PRUNE P3–P5), from the inode map before it goes. Only
+        # on a whole answer from every arr: a unit of an instance that didn't
+        # answer would be missing, and its torrents with it (R1).
+        prune_sums = _prune_unit_sums(prune_on, unmanaged_check, claims, units, inode_map,
+                                      duplicate_map, cfg.get('MEDIA_PATH', ''))
         unmanaged_count = stamp_counts['unmanaged']
         del torrent_key_order, media_key_order, inode_map, duplicate_map
+        # Its row and today's upload point, after the drop: not at the peak.
+        prune_row, upload_plan = _prune_scan_pieces(
+            cfg, prune_on, claims, units, unmanaged_check, prune_sums,
+            tracker_snapshot.get('_aliases'))
+        del claims, units, prune_sums
         if _unverified:
             log.warning("Audit: %d orphaned file(s) marked unverified — the client could not "
                         "be fully asked on this scan (%s)",
@@ -4040,7 +4126,11 @@ def run_audit_process(trigger=None, persist_source_errors=True):
             # Settings' exclusion suggestions, written every scan so one that
             # no longer applies goes. Folder names, so never in the details.
             ('exclusion_suggestions', db_prepare_file_results(suggestions)),
+            # Prune's units and groups (PRUNE). Written every scan, a stub when
+            # Prune is off, so a row from when it was on never outlives it.
+            ('prune', db_prepare_file_results(prune_row)),
         ]
+        del prune_row
         del map_row, suggestions
         staged_sigs = [
             ('media',    db_prepare_file_signatures(file_signatures(media_files_data))),
@@ -4086,6 +4176,8 @@ def run_audit_process(trigger=None, persist_source_errors=True):
                 for tab, prepared in staged_sigs:
                     db_save_file_signatures(tab, prepared, conn=pub)
                 db_save_library_keys(staged_keys, conn=pub)
+                # Prune's per-torrent upload point, at most one a day (P7).
+                db_apply_upload_point(upload_plan, conn=pub)
                 for hist in staged_history:
                     db_save_history(hist, conn=pub)
                 db_save_results(result, conn=pub)

@@ -154,6 +154,10 @@ export const api = {
   triageQueue:    ()         => req('/workflows/triage/queue'),
   cleanupReport:  ()         => req('/workflows/cleanup'),
   dedupeReport:   ()         => req('/workflows/dedupe'),
+  // Prune (PRUNE): a job builds the answer; poll until `state` isn't 'running'.
+  pruneReport:    (retry)    => req('/workflows/prune' + (retry ? '?retry=1' : '')),
+  pruneTest:      (body)     => req('/workflows/prune/test', { method: 'POST', body: JSON.stringify(body) }),
+  pruneAccounts:  (body)     => req('/workflows/prune/accounts', { method: 'POST', body: JSON.stringify(body) }),
   excludePatterns: (patterns) => req('/workflows/exclude', { method: 'POST', body: JSON.stringify({ patterns }) }),
   removeTorrents: (items, deleteFiles = 'auto', plan) => req('/workflows/remove_torrents', { method: 'POST', body: JSON.stringify({ items, delete_files: deleteFiles, ...(plan ? { plan } : {}) }) }),
   triageResolveGroups: (hashes) => req('/workflows/triage/resolve_groups', { method: 'POST', body: JSON.stringify({ hashes }) }),
