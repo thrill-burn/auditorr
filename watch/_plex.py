@@ -5,18 +5,24 @@ the server's accounts, and its own history. **Episodes are never listed**: a
 play carries its show's key and its season index, which is all a season unit
 needs.
 
+**A show's folder isn't in the section listing (P12).** `/library/sections/{k}/all`
+gives a movie its files but a show no `Location`; only the show's own metadata
+has one. `show_folders` asks for it, many shows a call.
+
 Every answer is JSON (`Accept: application/json`) and every listing is paged
 with `X-Plex-Container-Start`/`-Size`, so a large library is many small answers.
 No address or token is ever logged: a failure logs its exception's type.
 """
 
 import logging
+from urllib.parse import quote
 
 import requests
 
 log = logging.getLogger(__name__)
 
 PAGE = 500
+METADATA_BATCH = 100
 TIMEOUT = 30
 _HEADERS = {
     'Accept': 'application/json',
@@ -111,15 +117,42 @@ def movies(cfg, section_key, progress=None, session=None):
     return out
 
 
+def _locations(item):
+    return [loc.get('path') for loc in item.get('Location') or [] if loc.get('path')]
+
+
 def shows(cfg, section_key, progress=None, session=None):
-    """`[{key, folders, labels, added}]` for a show section."""
+    """`[{key, folders, labels, added}]` for a show section.
+
+    `folders` is empty as Plex lists them (P12): `show_folders` fills it. A
+    listing that does carry `Location` is read, so a server that sends it is
+    asked nothing more."""
     out = []
     for s in _paged(cfg, f'/library/sections/{section_key}/all', 'Metadata',
                     params={'type': 2}, progress=progress, session=session):
-        out.append({'key': str(s.get('ratingKey')),
-                    'folders': [loc.get('path') for loc in s.get('Location') or []
-                                if loc.get('path')],
+        out.append({'key': str(s.get('ratingKey')), 'folders': _locations(s),
                     'labels': _labels(s), 'added': s.get('addedAt')})
+    return out
+
+
+def show_folders(cfg, keys, progress=None, session=None):
+    """`{key: [folder]}` for shows, from their own metadata (P12).
+
+    `/library/metadata/{k1,k2,…}` answers for several items at once, so this
+    is one call per `METADATA_BATCH` shows. A show the answer leaves out is
+    left out here too: its series stays unplaced, so its seasons read Unknown,
+    never unwatched (P1).
+    """
+    keys = [str(k) for k in keys if k]
+    out = {}
+    for i in range(0, len(keys), METADATA_BATCH):
+        batch = keys[i:i + METADATA_BATCH]
+        mc = _get(cfg, '/library/metadata/' + ','.join(quote(k, safe='') for k in batch),
+                  session=session)
+        for item in mc.get('Metadata') or []:
+            out[str(item.get('ratingKey'))] = _locations(item)
+        if progress:
+            progress(min(i + METADATA_BATCH, len(keys)), len(keys))
     return out
 
 

@@ -206,13 +206,11 @@ count. The accounts come from Tautulli when it's set up, and from Plex
 otherwise; if you switch between them, pick again. Account names are shown on
 this card and nowhere else, and never go into the debug report.
 
-**Trackers.** Each tracker from your last scan, with:
-
-- **Seed at least … days**: a title whose torrent on that tracker hasn't
-  seeded this long is protected (*Seed time owed*). Set it to your tracker's
-  hit-and-run rule.
-- **Upload counts**: untick a tracker whose upload shouldn't count toward a
-  title earning its keep.
+**Seed-time minimums.** Each tracker from your last scan, with **Seed at least
+… days**: a title whose torrent on that tracker hasn't seeded this long is
+protected (*Seed time owed*). Set it to your tracker's hit-and-run rule. Which
+trackers' upload counts toward a title earning its keep is picked on the Prune
+page itself, since it changes from day to day.
 
 Save with the page's Save button, like every other setting.
 

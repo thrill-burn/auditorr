@@ -90,9 +90,9 @@ DEFAULT_CONFIG = {
     'TAUTULLI_API_KEY':   '',
     # Plex account ids whose plays count; None = everyone (nobody picked yet).
     'PRUNE_WATCH_USERS':  None,
-    # {tracker: {'min_seed_days': n, 'counts': bool}}: a tracker's hit-and-run
-    # minimum (a unit is protected until every torrent on it has seeded that
-    # long), and whether its upload counts toward a title earning its keep.
+    # {tracker: {'min_seed_days': n}}: a tracker's hit-and-run minimum (a unit
+    # is protected until every torrent on it has seeded that long). Whose upload
+    # counts is picked on the Prune page, day to day (PRUNE P13).
     'PRUNE_TRACKER_RULES': {},
     'PRUNE_KEEP_LABEL':   'keep',  # A Plex label that keeps a title off the list
     'PRUNE_KEEP_TAG':     'keep',  # A Sonarr/Radarr tag that does the same
@@ -402,6 +402,13 @@ def init_db():
             -- only what changed since the row before.
             CREATE TABLE IF NOT EXISTS torrent_upload_points (
                 day  TEXT PRIMARY KEY,
+                data BLOB NOT NULL
+            );
+            -- And its one-time baseline (PRUNE P14): each registration's last
+            -- activity as the first scan to look read it, written once.
+            CREATE TABLE IF NOT EXISTS torrent_upload_baseline (
+                id   INTEGER PRIMARY KEY CHECK (id = 1),
+                day  TEXT NOT NULL,
                 data BLOB NOT NULL
             );
         ''')
@@ -860,7 +867,8 @@ def db_load_upload_points(conn=None):
 
 
 def db_apply_upload_point(plan, conn=None):
-    """Write `prune.plan_upload_point`'s plan: its points, then its deletes."""
+    """Write `prune.plan_upload_point`'s plan: its points, then its deletes, and
+    the baseline (P14) when the scan took one, which never replaces a stored one."""
     if not plan:
         return
     with _writing(conn) as c:
@@ -869,6 +877,23 @@ def db_apply_upload_point(plan, conn=None):
                       (day, blob))
         for day in plan.get('delete', ()):
             c.execute('DELETE FROM torrent_upload_points WHERE day = ?', (day,))
+        if plan.get('baseline'):
+            day, blob = plan['baseline']
+            c.execute('INSERT OR IGNORE INTO torrent_upload_baseline (id, day, data) '
+                      'VALUES (1, ?, ?)', (day, blob))
+
+
+def db_has_upload_baseline(conn=None):
+    """Whether Prune's one-time baseline (P14) is stored."""
+    with _reading(conn) as c:
+        return c.execute('SELECT 1 FROM torrent_upload_baseline WHERE id = 1').fetchone() is not None
+
+
+def db_load_upload_baseline(conn=None):
+    """Prune's one-time baseline (P14) as `(iso day, blob)`, or None before it's taken."""
+    with _reading(conn) as c:
+        r = c.execute('SELECT day, data FROM torrent_upload_baseline WHERE id = 1').fetchone()
+        return (r['day'], r['data']) if r else None
 
 
 def db_load_library_keys(conn=None):
@@ -1139,9 +1164,6 @@ def validate_config(data):
                         or not (0 <= days <= PRUNE_MIN_SEED_DAYS_MAX):
                     errors.append(f"PRUNE_TRACKER_RULES[{name}].min_seed_days must be "
                                   f"0 to {PRUNE_MIN_SEED_DAYS_MAX}")
-                    break
-                if not isinstance(rule.get('counts', True), bool):
-                    errors.append(f"PRUNE_TRACKER_RULES[{name}].counts must be true or false")
                     break
 
     for key in ('PRUNE_KEEP_LABEL', 'PRUNE_KEEP_TAG'):

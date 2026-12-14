@@ -28,7 +28,7 @@ from db import (
     db_save_file_results, db_prepare_file_results,
     db_save_file_signatures, db_load_file_signatures, db_prepare_file_signatures,
     db_save_library_keys, db_load_library_keys,
-    db_load_upload_points, db_apply_upload_point,
+    db_load_upload_points, db_apply_upload_point, db_has_upload_baseline,
     db_get_meta, db_set_meta, db_update_meta, db_delete_meta,
     db_publish, EXCLUSION_PATTERN_MAX_CHARS,
 )
@@ -3580,6 +3580,28 @@ def _prune_unit_sums(prune_on, arr_check, claims, units, inode_map, duplicate_ma
         return None
 
 
+_BASELINE_STORED = set()     # database files known to hold P14's baseline
+
+
+def _prune_wants_baseline():
+    """Whether this scan records Prune's one-time baseline (P14): only until one
+    is stored. Once one is, this process never asks again (by database file, so
+    a test's fresh database is asked). A database that can't say reads as
+    stored, so a scan never pays for one on a guess."""
+    import db as _db
+    where = _db.DB_FILE
+    if where in _BASELINE_STORED:
+        return False
+    try:
+        stored = db_has_upload_baseline()
+    except Exception as e:
+        log.warning("Prune: could not read its upload baseline: %s", type(e).__name__)
+        return False
+    if stored:
+        _BASELINE_STORED.add(where)
+    return not stored
+
+
 def _prune_scan_pieces(cfg, prune_on, claims, units, arr_check, sums, aliases):
     """`(row, upload plan)` for the publish (PRUNE), once the scan has dropped
     the inode map, so none of it adds to the scan's peak. With Prune off, a stub
@@ -3596,6 +3618,14 @@ def _prune_scan_pieces(cfg, prune_on, claims, units, arr_check, sums, aliases):
         stored = db_load_upload_points()
         if not any(day == today.isoformat() for day, _blob in stored):
             plan = prune.plan_upload_point(today, prune.current_totals(claims), stored)
+        # P14's baseline rides the same plan, so it's written by the same
+        # publish, on or after the first point's day (this scan takes the first
+        # point when there's none): the page reads it as when the upload before
+        # that point stopped.
+        if claims.last is not None:
+            plan = plan or {'write': {}, 'delete': []}
+            plan['baseline'] = (today.isoformat(),
+                                prune.encode_point(prune.last_activity_map(claims)))
         del stored
     except Exception as e:
         log.warning("Prune: could not take today's upload point: %s", type(e).__name__)
@@ -3728,7 +3758,7 @@ def run_audit_process(trigger=None, persist_source_errors=True):
         # Prune (PRUNE P4/P5): which torrents share a file, and each arr file's
         # unit, recorded only when Prune is on; a scan without it pays nothing.
         prune_on = prune.prune_enabled(cfg)
-        claims = prune.ClaimGroups() if prune_on else None
+        claims = prune.ClaimGroups(track_last=_prune_wants_baseline()) if prune_on else None
         units = prune.UnitIndex() if prune_on else None
         arr_answer, arr_asking = _ask_arrs_meanwhile(cfg, units=units)
         # Save roots of listings that failed with nothing found on disk — in

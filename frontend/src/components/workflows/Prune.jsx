@@ -7,6 +7,7 @@ import {
 } from './shared'
 import {
   readPrefs, writePrefs, withPreset, withWeight, buildGroups, rankCandidates, goalCut,
+  readFilter, writeFilter, filterGroups, pickedTrackers, uploadSince, uploadEstimatedBefore,
   PRESETS, WEIGHT_KEYS, WINDOWS, THRESHOLDS, CLASSES, GATES, agoText, dayText,
 } from './pruneRules'
 
@@ -30,6 +31,7 @@ const PHASES = {
   scan: 'Reading the last scan',
   arr: 'Asking Sonarr and Radarr',
   plex: "Reading Plex's library",
+  folders: "Reading Plex's show folders",
   plays: 'Reading the watch history',
   client: 'Asking the torrent client',
 }
@@ -89,11 +91,13 @@ function Row({ label, children, hint }) {
 
 // ── One group ────────────────────────────────────────────────────────────────
 
-function classNote(c) {
+function classNote(c, service) {
   switch (c.cls) {
-    case 'unknown': return c.note === 'not_in_plex'
-      ? "Plex lists none of its files. If it's in Plex, check the Plex path in Settings."
-      : "The watch history couldn't be read, so nobody's plays can be."
+    case 'unknown':
+      if (c.note !== 'not_in_plex') return "The watch history couldn't be read, so nobody's plays can be."
+      return service === 'sonarr'
+        ? "Plex has no show in this series' folder. If it's in Plex, check the Plex path in Settings."
+        : "Plex lists none of its files. If it's in Plex, check the Plex path in Settings."
     case 'kept': return c.note === 'tag' ? 'Tagged keep in the arr.' : 'Labelled keep in Plex.'
     case 'seasonal': return `Watched again at the same time of year: back in ${c.note}.`
     case 'upnext': return 'A later season of a show being watched now.'
@@ -109,7 +113,10 @@ function reasonText(r) {
   return null
 }
 
-function GroupRow({ g, rank, today, windowDays, last }) {
+// The picked trackers as a readout names them: one by name, several by count.
+const pickedText = picked => (picked.length === 1 ? picked[0] : `${picked.length} trackers`)
+
+function GroupRow({ g, rank, today, windowDays, picked, last }) {
   const c = g.units.find(u => u.c.cls === g.cls)?.c || g.units[0].c
   const label = g.gate ? GATES[g.gate] : CLASSES[g.cls]?.label || g.cls
   const color = PILE_COLOR[g.pile]
@@ -120,20 +127,25 @@ function GroupRow({ g, rank, today, windowDays, last }) {
   const readouts = [watched]
   if (g.ageDays != null) readouts.push(`added ${agoText(today, today - g.ageDays)} ago`)
   if (g.live) {
-    readouts.push(`${formatBytes(g.yieldBytes)} up ${g.yieldSince != null ? `since ${dayText(g.yieldSince, today)}` : `in ${windowDays}d`}`)
+    if (picked.length && !g.onPicked) {
+      readouts.push(`not on ${picked.length === 1 ? picked[0] : 'the trackers picked'}`)
+    } else {
+      const on = picked.length ? ` on ${pickedText(picked)}` : ''
+      readouts.push(`${g.yieldEstimated ? '≈' : ''}${formatBytes(g.yieldBytes)} up${on} ${g.yieldSince != null ? `since ${dayText(g.yieldSince, today)}` : `in ${windowDays}d`}`)
+    }
     if (g.minSeeders != null) readouts.push(plural(g.minSeeders, 'seeder'))
   } else if (!g.regs.length) {
     readouts.push('not seeding')
   }
 
   const notes = []
-  const cn = classNote(c)
+  const cn = classNote(c, service)
   if (cn) notes.push(cn)
   for (const r of g.reasons) notes.push(reasonText(r))
   if (g.held > 0) notes.push(`${formatBytes(g.held)} would stay: another link outside this title holds it.`)
   if (g.copies > 0) notes.push(`Dedupe can link ${plural(g.copies, 'copy', 'copies')} of it without deleting anything.`)
   if (g.gone) notes.push(`${plural(g.gone, 'torrent')} of it left the client since the scan.`)
-  if (g.uncounted.length) notes.push(`Also on ${g.uncounted.join(', ')}, whose upload you don't count.`)
+  if (g.outside.length && g.onPicked) notes.push(`Also on ${g.outside.join(', ')}, which the upload above leaves out.`)
   if (g.units.length > 1 && g.others.length === 0 && g.sub) notes.push('One torrent holds these seasons, so they go together.')
   if (g.others.length) notes.push(`One torrent holds these titles, so they go together: ${[g.title, ...g.others].join(', ')}.`)
 
@@ -172,7 +184,7 @@ function GroupRow({ g, rank, today, windowDays, last }) {
   )
 }
 
-function Pile({ title, color, meta, desc, groups, ranked, today, windowDays, cut }) {
+function Pile({ title, color, meta, desc, groups, ranked, today, windowDays, picked, cut }) {
   const [all, setAll] = useState(false)
   if (!groups.length) return null
   const shown = all ? groups : groups.slice(0, Math.max(SHOWN, cut ? cut.count : 0))
@@ -183,7 +195,7 @@ function Pile({ title, color, meta, desc, groups, ranked, today, windowDays, cut
         {shown.map((g, i) => (
           <React.Fragment key={g.id}>
             <GroupRow g={g} rank={ranked ? i + 1 : null} today={today} windowDays={windowDays}
-              last={i === shown.length - 1} />
+              picked={picked} last={i === shown.length - 1} />
             {cut && cut.count === i + 1 && i < shown.length - 1 && (
               <div style={{ padding: '6px 14px', background: tint(ACCENT, 8), borderBottom: '1px solid var(--border)', ...CAPTION, color: 'var(--text)' }}>
                 {cut.reached ? 'Your goal is reached above this line.' : 'Every candidate together falls short of your goal.'}
@@ -209,6 +221,7 @@ export default function Prune({ onNavigate }) {
   const [job, setJob] = useState(null)
   const [error, setError] = useState(null)
   const [prefs, setPrefsState] = useState(() => readPrefs(window.localStorage))
+  const [filter, setFilterState] = useState(() => readFilter(window.sessionStorage))
   const [showThresholds, setShowThresholds] = useState(false)
   const [goal, setGoal] = useState('')
   const [goalUnit, setGoalUnit] = useState('TB')
@@ -216,6 +229,7 @@ export default function Prune({ onNavigate }) {
   const alive = useRef(true)
 
   const setPrefs = useCallback(p => { setPrefsState(p); writePrefs(window.localStorage, p) }, [])
+  const setFilter = useCallback(f => { setFilterState(f); writeFilter(window.sessionStorage, f) }, [])
 
   const load = useCallback(retry => {
     clearTimeout(timer.current)
@@ -243,7 +257,9 @@ export default function Prune({ onNavigate }) {
   }, [load])
   useAuditComplete(useCallback(() => load(false), [load]))
 
-  const groups = useMemo(() => (data?.units ? buildGroups(data, prefs) : []), [data, prefs])
+  const allGroups = useMemo(() => (data?.units ? buildGroups(data, prefs, filter) : []), [data, prefs, filter])
+  const groups = useMemo(() => filterGroups(allGroups, filter), [allGroups, filter])
+  const picked = useMemo(() => pickedTrackers(data, filter), [data, filter])
   const ranked = useMemo(() => rankCandidates(groups), [groups])
   const guarded = useMemo(() => groups.filter(g => g.pile === 'protected').sort((a, b) => b.freed - a.freed), [groups])
   const unknown = useMemo(() => groups.filter(g => g.pile === 'unknown').sort((a, b) => b.freed - a.freed), [groups])
@@ -254,7 +270,7 @@ export default function Prune({ onNavigate }) {
 
   const header = (
     <WorkflowHeader title="Prune" accent={ACCENT}
-      blurb="Library titles that are safest to delete: big, not watched by the people you count, and not earning on the trackers you count. A title goes with every torrent holding its files, so a pack's seasons go together. This page only lists. Nothing here deletes yet." />
+      blurb="Library titles that are safest to delete: big, not watched by the people you count, and not earning on the trackers you pick. A title goes with every torrent holding its files, so a pack's seasons go together. This page only lists. Nothing here deletes yet." />
   )
 
   if (data && !data.enabled) {
@@ -288,11 +304,19 @@ export default function Prune({ onNavigate }) {
   if (w?.ok) {
     statusBits.push(`Plays from ${SOURCE_NAME[w.source] || w.source}`)
     statusBits.push(w.viewers === 'all' ? "everyone's counted" : `${plural(w.viewers, 'viewer')} counted`)
+    if (w.movies_placed != null) statusBits.push(`${plural(w.movies_placed, 'movie')} and ${plural(w.shows_placed, 'show')} found in Plex`)
     statusBits.push(`${plural(w.joined, 'play')} matched to a title`)
     if (w.unjoined) statusBits.push(`${plural(w.unjoined, 'play')} of things Plex no longer lists`)
     if (w.source === 'plex') statusBits.push('finished plays only (Tautulli adds how far each got)')
   }
-  if (data?.uploads?.first_day) statusBits.push(`upload history since ${dayText(Math.floor(Date.parse(data.uploads.first_day + 'T00:00:00Z') / 86400000), today)}`)
+  if (data?.uploads?.first_day) statusBits.push(`upload measured since ${dayText(Math.floor(Date.parse(data.uploads.first_day + 'T00:00:00Z') / 86400000), today)}`)
+  const trackers = data?.trackers || []
+  const since = data?.today != null ? uploadSince(data, prefs.window) : null
+  const estBefore = uploadEstimatedBefore(data, prefs.window)
+  const onText = picked.length ? ` on ${pickedText(picked)}` : ''
+  const showHint = filter.show === 'all'
+    ? null
+    : `${groups.length.toLocaleString()} of ${plural(allGroups.length, 'title')}: ${filter.show === 'none' ? 'nothing' : 'something'} uploaded${onText} ${since != null ? `since ${dayText(since, today)}` : `in ${prefs.window}d`}.`
 
   return (
     <WorkflowPage>
@@ -316,6 +340,11 @@ export default function Prune({ onNavigate }) {
           {w && !w.ok && (
             <WorkflowWarning>
               Couldn't read the watch history: {w.message}. Every title reads Unknown until it can, and an unknown title is never a candidate.
+            </WorkflowWarning>
+          )}
+          {w?.shows_no_folder > 0 && (
+            <WorkflowWarning>
+              Plex gave no folder for {plural(w.shows_no_folder, 'show')}, so {w.shows_no_folder === 1 ? 'its series' : 'their series'} can't be found and {w.shows_no_folder === 1 ? 'reads' : 'read'} Unknown.
             </WorkflowWarning>
           )}
           {w?.picks_ignored > 0 && (
@@ -355,10 +384,25 @@ export default function Prune({ onNavigate }) {
                   options={WEIGHT_OPTIONS} onChange={v => setPrefs(withWeight(prefs, k, v))} />
               </Row>
             ))}
-            <Row label="Upload over" hint="On the trackers whose upload you count (Settings → Media server).">
+            <Row label="Upload over"
+              hint={since != null ? `Upload history starts ${dayText(since, today)}, so the window reaches back only that far.`
+                : estBefore != null ? `Upload history starts ${dayText(estBefore, today)}. Earlier upload is estimated from each torrent's lifetime average (marked ≈), and a torrent idle since before the window counts none.`
+                : null}>
               <Segmented size="lg" mono label="Upload window" value={prefs.window}
                 options={WINDOWS.map(d => ({ value: d, label: `${d}d` }))}
                 onChange={v => setPrefs({ ...prefs, window: v })} />
+            </Row>
+            {trackers.length > 1 && (
+              <Row label="Upload on">
+                <Segmented size="lg" multiple allLabel="All trackers" label="Trackers whose upload counts"
+                  value={picked} options={trackers.map(t => ({ value: t, label: t }))}
+                  onChange={v => setFilter({ ...filter, trackers: v })} />
+              </Row>
+            )}
+            <Row label="Show" hint={showHint}>
+              <Segmented size="lg" label="Show titles by upload" value={filter.show}
+                options={[{ value: 'all', label: 'Every title' }, { value: 'none', label: 'No upload' }, { value: 'some', label: 'Some upload' }]}
+                onChange={v => setFilter({ ...filter, show: v })} />
             </Row>
             <Row label="Goal">
               <span style={CAPTION}>Free</span>
@@ -397,18 +441,23 @@ export default function Prune({ onNavigate }) {
             </div>
           )}
 
-          {ranked.length === 0 && guarded.length === 0 && unknown.length === 0 && (
+          {groups.length === 0 && (allGroups.length > 0 ? (
+            <EmptyState title="No title to show"
+              sub={filter.show === 'none' ? `No title shows zero upload${onText} in this window.` : `No title has any upload${onText} in this window.`}>
+              <Button onClick={() => setFilter({ ...filter, show: 'all' })}>Show every title</Button>
+            </EmptyState>
+          ) : (
             <EmptyState title="Nothing to list" sub="No title Sonarr or Radarr holds was found in the last scan." />
-          )}
+          ))}
 
           <Pile title="Candidates" color={ACCENT} groups={ranked} ranked today={today} windowDays={prefs.window}
-            meta={`${ranked.length.toLocaleString()} · ${formatBytes(candidateBytes)}`} cut={cut}
+            picked={picked} meta={`${ranked.length.toLocaleString()} · ${formatBytes(candidateBytes)}`} cut={cut}
             desc="Ranked by how little each is watched and earning, weighted as above. Nothing is selected, and nothing here deletes." />
           <Pile title="Protected" color="var(--green)" groups={guarded} today={today} windowDays={prefs.window}
-            meta={guarded.length.toLocaleString()}
+            picked={picked} meta={guarded.length.toLocaleString()}
             desc="Watched, kept, new, or still owed seed time. Each says why." />
           <Pile title="Unknown" color="var(--text-dim)" groups={unknown} today={today} windowDays={prefs.window}
-            meta={unknown.length.toLocaleString()}
+            picked={picked} meta={unknown.length.toLocaleString()}
             desc={w?.ok === false
               ? "The watch history couldn't be read, so nobody's plays can be. An unknown title is never a candidate."
               : "Plex couldn't place these, so nobody's plays can be read for them. An unknown title is never a candidate."} />

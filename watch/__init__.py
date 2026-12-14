@@ -1,4 +1,4 @@
-"""Who watched what, for Prune (PRUNE §2 decision 1, P1, P6).
+"""Who watched what, for Prune (PRUNE §2 decision 1, P1, P6, P12).
 
 A dispatcher like `sources/`: the page asks here, and a backend answers. Plex
 says what's in the library (each movie's files, each show's folders, labels);
@@ -85,14 +85,23 @@ def plays(cfg, progress=None):
     return src, rows, ('all' if allowed is None else len(allowed))
 
 
-def library(cfg, progress=None):
-    """`{'movies': [...], 'shows': [...]}` from every movie and show section."""
+def library(cfg, progress=None, folders_progress=None):
+    """`{'movies': [...], 'shows': [...]}` from every movie and show section.
+
+    Every show gets its folders, which Plex's section listing leaves out (P12):
+    the shows without one are asked for theirs, across sections, in batches."""
     movies, shows = [], []
     for sec in _plex.sections(cfg):
         if sec['type'] == 'movie':
             movies.extend(_plex.movies(cfg, sec['key'], progress=progress))
         else:
             shows.extend(_plex.shows(cfg, sec['key'], progress=progress))
+    missing = [s['key'] for s in shows if not s['folders']]
+    if missing:
+        got = _plex.show_folders(cfg, missing, progress=folders_progress)
+        for s in shows:
+            if not s['folders']:
+                s['folders'] = got.get(s['key']) or []
     return {'movies': movies, 'shows': shows}
 
 

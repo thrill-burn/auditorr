@@ -54,6 +54,28 @@ def test_an_upload_that_is_not_a_number_reads_as_none_uploaded():
     assert list(c.uploaded) == [0, 0, 0, 0]
 
 
+def test_last_activity_is_kept_only_when_asked_for():
+    """P14: only the scan that takes the baseline keeps last activity."""
+    c = prune.ClaimGroups()
+    c.add('a', 1, ())
+    c.note_last('a', 1_765_000_000)
+    assert c.last is None
+    c = prune.ClaimGroups(track_last=True)
+    for i, v in enumerate((1_765_000_000, None, 'x', -1, 0, float('inf'))):
+        c.add(f'k{i}', 1, ())
+        c.note_last(f'k{i}', v)
+    c.note_last('k0', 5)                        # a repeat keeps its first reading
+    c.note_last('never', 5)                     # a key never added is ignored
+    assert list(c.last) == [1_765_000_000, 0, 0, 0, 0, 0]
+    assert prune.last_activity_map(c) == {prune.stable_hash('k0'): 1_765_000_000}
+    # A registration added without a reading is 0, and the rest stay in place.
+    c = prune.ClaimGroups(track_last=True)
+    for k in 'abc':
+        c.add(k, 1, ())
+    c.note_last('c', 9)
+    assert list(c.last) == [0, 0, 9]
+
+
 def test_union_joins_groups_and_the_first_listed_roots_them():
     c = prune.ClaimGroups()
     for k in 'abcde':
@@ -138,6 +160,31 @@ def test_qbit_answers_the_same_file_map_with_claims_or_without():
     assert with_claims[3] == without[3]
 
 
+def _qbit_last(track_last):
+    """qbit's claims over one torrent whose last activity counts its reads."""
+    class _T(_Obj):
+        reads = 0
+
+        @property
+        def last_activity(self):
+            _T.reads += 1
+            return self._last
+    a = 'a' * 40
+    t = _T(**vars(_qbit_torrent(a, 'Film', 70)), _last=1_765_000_000)
+    claims = prune.ClaimGroups(track_last=track_last)
+    with patch.object(_qbit.qbittorrentapi, 'Client',
+                      return_value=_QbitClient([t], {a: ['Film/film.mkv']})):
+        _qbit.fetch_file_map(QB_CFG, claims=claims)
+    return claims, _T.reads
+
+
+def test_qbit_reads_last_activity_only_for_the_baseline():
+    claims, reads = _qbit_last(True)
+    assert list(claims.last) == [1_765_000_000] and reads == 1
+    claims, reads = _qbit_last(False)
+    assert claims.last is None and reads == 0
+
+
 @pytest.fixture
 def _fresh_qui():
     _qui._forget_detail_listings()
@@ -156,6 +203,17 @@ def test_qui_joins_one_hash_registered_on_two_instances_at_one_path(_fresh_qui):
     assert sorted(claims.keys) == sorted([k1, k2])
     assert claims.root_of(k1) == claims.root_of(k2)
     assert claims.uploaded[claims.index_of(k2)] == 70
+
+
+def test_qui_reads_last_activity_only_for_the_baseline(_fresh_qui):
+    t = dict(qui_torrent(save_path=SP1, uploaded=50), lastActivity=1_765_000_000)
+    for track, want in ((True, [1_765_000_000]), (False, None)):
+        _qui._forget_detail_listings()
+        sess = _Qui({1: [dict(t)]}, files={(1, H): [f'{NAME}/f.mkv']})
+        claims = prune.ClaimGroups(track_last=track)
+        with patch.object(_qui, '_session', return_value=sess):
+            _qui.fetch_file_map(QUI_CFG, claims=claims)
+        assert (None if claims.last is None else list(claims.last)) == want
 
 
 def test_qui_keeps_two_save_paths_apart(_fresh_qui):
@@ -361,6 +419,10 @@ def _library(tmp_path):
     return t, m
 
 
+# Each registration's last activity as the client gives it; B gives none.
+LAST = {'A': 1_765_000_000, 'P': 1_765_100_000, 'K': 1_700_000_000, 'C': 1_765_200_000}
+
+
 def _file_map(t, claims):
     """What the client says: the movie on two hashes (two paths), the pack, Held, Copy."""
     report = sources.new_source_report('qbit')
@@ -372,6 +434,8 @@ def _file_map(t, claims):
     for h, (folder, host, up) in regs.items():
         if claims is not None:
             claims.add(h, up, [host])
+            if claims.last is not None:
+                claims.note_last(h, LAST.get(h))
         for f in os.listdir(t / folder):
             fmap[os.path.join(str(t), *folder.split('/'), f)] = {
                 'status': 'Seeding', 'trackers': {host}, 'hash': h, 'instance_id': None,
@@ -567,6 +631,56 @@ def test_a_scan_after_the_day_s_first_hashes_no_totals(tmp_path):
         assert len(_points(path)) == 1
 
 
+def _baseline(path):
+    conn = sqlite3.connect(str(path))
+    try:
+        return conn.execute('SELECT day, data FROM torrent_upload_baseline').fetchall()
+    finally:
+        conn.close()
+
+
+def test_the_first_scan_takes_the_baseline_and_no_scan_after_reads_last_activity(tmp_path):
+    with real_db(tmp_path) as path:
+        seen, _ = _scan(tmp_path)
+        assert seen['kw']['claims'].last is not None
+        first = _baseline(path)
+        spy = patch('audit.db_has_upload_baseline', side_effect=db.db_has_upload_baseline)
+        with spy as m:
+            seen, _ = _scan(tmp_path)
+            assert seen['kw']['claims'].last is None, 'once stored, never asked for again'
+            _scan(tmp_path)
+        assert m.call_count == 1, 'and once known to be stored, never looked for again'
+        assert _baseline(path) == first
+    assert len(first) == 1 and first[0][0] == date.today().isoformat()
+    assert prune.decode_point(first[0][1]) == {prune.stable_hash(k): v for k, v in LAST.items()}
+
+
+def test_a_scan_after_points_were_taken_without_one_takes_the_baseline(tmp_path):
+    """An install that ran Prune before P14: points, and no baseline."""
+    with real_db(tmp_path) as path:
+        old = (date.today() - timedelta(days=3)).isoformat()
+        db.db_apply_upload_point({'write': {old: prune.encode_point({1: 5})}, 'delete': []})
+        _scan(tmp_path)
+        _scan(tmp_path)
+        assert [d for d, _ in _points(path)] == [old, date.today().isoformat()]
+        assert [d for d, _ in _baseline(path)] == [date.today().isoformat()]
+
+
+def test_with_prune_off_no_baseline_is_taken(tmp_path):
+    with real_db(tmp_path) as path:
+        _scan(tmp_path, plex=False)
+        assert _baseline(path) == []
+
+
+def test_a_baseline_is_written_once_and_never_replaced(tmp_path):
+    with real_db(tmp_path):
+        assert not db.db_has_upload_baseline() and db.db_load_upload_baseline() is None
+        db.db_apply_upload_point({'write': {}, 'delete': [], 'baseline': ('2026-01-02', b'a')})
+        db.db_apply_upload_point({'write': {}, 'delete': [], 'baseline': ('2026-01-03', b'b')})
+        assert db.db_has_upload_baseline()
+        assert db.db_load_upload_baseline() == ('2026-01-02', b'a')
+
+
 def _blob(path, tab):
     import json
     import zlib
@@ -654,7 +768,8 @@ def test_a_year_of_daily_points_answers_each_window_as_the_full_history_would():
         history[day] = dict(totals)
         _apply(store, prune.plan_upload_point(day, dict(totals), sorted(store.items())))
     today = start + timedelta(days=499)
-    windows, first = prune.upload_windows(sorted(store.items()), dict(totals), today)
+    windows, first, est = prune.upload_windows(sorted(store.items()), dict(totals), today)
+    assert not any(est.values()), 'without facts nothing is estimated'
     kept = sorted(date.fromisoformat(d) for d in store)
     assert first == kept[0].isoformat()
     assert len(store) < 45
@@ -668,15 +783,109 @@ def test_a_year_of_daily_points_answers_each_window_as_the_full_history_would():
 
 def test_a_window_over_no_history_is_empty_and_has_no_start():
     assert prune.upload_windows([], {1: 5}, date(2026, 1, 1)) == \
-        ({w: {} for w in prune.UPLOAD_WINDOWS}, None)
+        ({w: {} for w in prune.UPLOAD_WINDOWS}, None, {w: set() for w in prune.UPLOAD_WINDOWS})
 
 
 def test_a_window_longer_than_the_history_reads_from_its_first_day():
     p = prune.plan_upload_point(date(2026, 1, 10), {1: 100}, [])
-    windows, first = prune.upload_windows(list(p['write'].items()), {1: 160, 2: 9},
-                                          date(2026, 1, 12), windows=(90,))
+    windows, first, _est = prune.upload_windows(list(p['write'].items()), {1: 160, 2: 9},
+                                                date(2026, 1, 12), windows=(90,))
     assert first == '2026-01-10'
     assert windows[90] == {1: 60, 2: 9}
+
+
+# ── Before the first point (P14) ────────────────────────────────────────────
+#
+# A window reaching back past the first point used to read "since" it. The
+# client's own dates stand in: nothing after a torrent's last activity, which is
+# a fact, and its lifetime average before that, which is an estimate.
+
+E = prune.day_epoch
+TODAY = date(2026, 3, 1)
+FIRST = date(2026, 2, 1)                      # the first point's day
+
+
+def _windows(v, live, facts, windows=(90, 30, 7)):
+    """One registration (key 1) whose total at FIRST was `v`."""
+    points = list(prune.plan_upload_point(FIRST, {1: v} if v else {}, [])['write'].items())
+    return prune.upload_windows(points, {1: live}, TODAY, windows, facts={1: facts})
+
+
+def test_before_the_first_point_the_upload_is_the_lifetime_average():
+    added, last = E(date(2025, 11, 1)), E(date(2026, 2, 27))
+    up, first, est = _windows(1000, 1500, (added, last, last))
+    ws = E(TODAY - timedelta(days=90))
+    c = int(1000 * (ws - added) / (E(FIRST) - added))
+    assert first == '2026-02-01'
+    assert up[90] == {1: 1500 - c} and 1 in est[90]
+    assert up[7] == {1: 500} and not est[7], 'a window inside the history is measured'
+    ws = E(TODAY - timedelta(days=30))
+    assert up[30] == {1: 1500 - int(1000 * (ws - added) / (E(FIRST) - added))} and 1 in est[30]
+
+
+def test_a_torrent_idle_before_the_first_point_is_exact_after_its_last_activity():
+    """The baseline's reading (Jan 10) says when the upload before the first
+    point stopped; the live one (Feb 20) only that the torrent woke after it."""
+    added = E(date(2025, 11, 1))
+    early, live_last = E(date(2026, 1, 10)), E(date(2026, 2, 20))
+    up, _first, est = _windows(1000, 1300, (added, live_last, early))
+    assert up[30] == {1: 300} and not est[30], 'none of the 1000 after Jan 10'
+    ws = E(TODAY - timedelta(days=90))
+    assert up[90] == {1: 1300 - int(1000 * (ws - added) / (early - added))} and 1 in est[90]
+    # Without the baseline the same window can only be averaged up to the point.
+    up, _first, est = _windows(1000, 1300, (added, live_last, live_last))
+    assert up[30][1] > 300 and 1 in est[30]
+
+
+def test_a_torrent_idle_since_before_a_window_uploaded_nothing_in_it():
+    """A fact whatever the points say: a kept point can start days before the
+    window, and its upload since would have counted."""
+    added, last = E(date(2025, 6, 1)), E(date(2026, 2, 10))
+    up, _first, est = _windows(1000, 1300, (added, last, last))
+    assert up[7] == {1: 0} and not est[7]
+    up, _first, _est = prune.upload_windows(
+        list(prune.plan_upload_point(FIRST, {1: 1000}, [])['write'].items()),
+        {1: 1300}, TODAY, (7,))
+    assert up[7] == {1: 300}, 'the points alone count the upload before the window'
+
+
+def test_a_torrent_the_client_gave_no_added_date_counts_all_of_it():
+    up, _first, est = _windows(1000, 1500, (None, E(date(2026, 2, 27)), None))
+    assert up[90] == {1: 1500} and 1 in est[90]
+
+
+def test_a_torrent_re_added_since_the_first_point_counts_from_zero():
+    up, _first, est = _windows(1000, 40, (E(date(2026, 2, 5)), E(date(2026, 2, 27)), None))
+    assert up[90] == {1: 40} and not est[90]
+
+
+def test_with_no_points_the_live_totals_are_the_first():
+    now = E(TODAY) + 3600
+    added = now - 100 * 86400
+    up, first, est = prune.upload_windows([], {1: 1000}, TODAY, (30,),
+                                          facts={1: (added, now - 60, now - 60)}, now=now)
+    ws = E(TODAY - timedelta(days=30))
+    assert first is None
+    assert up[30] == {1: 1000 - int(1000 * (ws - added) / (now - added))} and 1 in est[30]
+
+
+def test_an_estimate_is_never_zero_and_a_zero_never_an_estimate():
+    """So "No upload" lists only titles the client's facts say earned nothing."""
+    rng = random.Random(14)
+    lo, hi = E(date(2024, 1, 1)), E(TODAY)
+    for _ in range(3000):
+        v = rng.choice((0, 0, rng.randrange(1, 10 ** 12)))
+        live = max(0, v + rng.randrange(-10 ** 9, 10 ** 10)) if rng.random() < 0.9 else v
+        added = rng.choice((None, rng.randrange(lo, hi)))
+        lasts = sorted(rng.randrange(lo, hi) for _ in range(2))
+        early = rng.choice((None, lasts[0]))
+        up, _first, est = _windows(v, live, (added, lasts[1], early))
+        for w, vals in up.items():
+            assert 0 <= vals[1] <= live
+            if 1 in est[w]:
+                assert vals[1] > 0
+            if vals[1] == 0:
+                assert 1 not in est[w]
 
 
 def test_the_publish_writes_and_thins_points_in_its_transaction(tmp_path):
@@ -708,7 +917,6 @@ def test_prune_is_on_only_with_a_plex_address_and_token():
     ({'PRUNE_TRACKER_RULES': []}, 'PRUNE_TRACKER_RULES'),
     ({'PRUNE_TRACKER_RULES': {'t': {'min_seed_days': -1}}}, 'min_seed_days'),
     ({'PRUNE_TRACKER_RULES': {'t': {'min_seed_days': 9999}}}, 'min_seed_days'),
-    ({'PRUNE_TRACKER_RULES': {'t': {'counts': 'yes'}}}, 'counts'),
     ({'PRUNE_KEEP_LABEL': 'x' * 101}, 'PRUNE_KEEP_LABEL'),
 ])
 def test_validation_refuses_what_prune_cannot_read(data, needle):
@@ -720,7 +928,7 @@ def test_validation_refuses_what_prune_cannot_read(data, needle):
 def test_validation_accepts_the_defaults_and_a_full_setup():
     full = dict(db.DEFAULT_CONFIG, PLEX_URL='http://plex:32400', PLEX_TOKEN='t',
                 TAUTULLI_URL='https://tautulli.lan', PRUNE_WATCH_USERS=['1', 22],
-                PRUNE_TRACKER_RULES={'t.example': {'min_seed_days': 14, 'counts': True}})
+                PRUNE_TRACKER_RULES={'t.example': {'min_seed_days': 14}})
     for cfg in (dict(db.DEFAULT_CONFIG), full):
         errors = db.validate_config(cfg)
         errors = errors[0] if isinstance(errors, tuple) else errors
@@ -753,12 +961,15 @@ class TestConfigRoute:
         assert cfg['PLEX_URL'] == 'http://plex:32400', 'a save without the key keeps it'
 
     def test_the_viewers_and_rules_round_trip(self):
+        # A rule is its seed-time minimum alone (P13): a stale page's `counts`
+        # is dropped, and a tracker with no minimum isn't stored.
         assert self._post({'PRUNE_WATCH_USERS': ['1', 22],
-                           'PRUNE_TRACKER_RULES': {'t.example': {'min_seed_days': 14,
-                                                                 'counts': False}}}).status_code == 200
+                           'PRUNE_TRACKER_RULES': {'t.example': {'min_seed_days': 14, 'counts': False},
+                                                   'z.example': {'min_seed_days': 0, 'counts': False}},
+                           }).status_code == 200
         cfg = db.db_load_config()
         assert cfg['PRUNE_WATCH_USERS'] == ['1', '22']
-        assert cfg['PRUNE_TRACKER_RULES'] == {'t.example': {'min_seed_days': 14, 'counts': False}}
+        assert cfg['PRUNE_TRACKER_RULES'] == {'t.example': {'min_seed_days': 14}}
         assert self._post({'MEDIA_PATH': ''}).status_code == 200
         assert db.db_load_config()['PRUNE_WATCH_USERS'] == ['1', '22'],             'a save without the key keeps the stored list'
 
@@ -771,7 +982,7 @@ def test_the_debug_report_says_what_is_set_and_never_who_or_where():
     cfg = dict(db.DEFAULT_CONFIG, PLEX_URL='http://plexbox.lan:32400', PLEX_TOKEN='sekrit',
                TAUTULLI_URL='http://tautulli.lan', TAUTULLI_API_KEY='k',
                PRUNE_WATCH_USERS=['8817', '9001'],
-               PRUNE_TRACKER_RULES={'t.example': {'min_seed_days': 3, 'counts': True}})
+               PRUNE_TRACKER_RULES={'t.example': {'min_seed_days': 3}})
     out = debug._sanitized_config(cfg)
     text = repr(out)
     for leak in ('plexbox', 'sekrit', 'tautulli.lan', '8817', '9001', 't.example'):

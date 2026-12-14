@@ -190,6 +190,8 @@ def _fetch_inner(cfg, unresolved_roots=None, fallback_roots=None, save_scope=Non
     remote_path          = cfg.get('REMOTE_PATH', '')
     local_path           = cfg.get('LOCAL_PATH', '')
 
+    # Prune's one-time baseline (P14) is the only reader of last activity here.
+    track_last = claims is not None and claims.last is not None
     for torrent in torrents:
         hosts     = tracker_map.get(torrent.hash)
         if hosts is None:
@@ -198,6 +200,8 @@ def _fetch_inner(cfg, unresolved_roots=None, fallback_roots=None, save_scope=Non
         tally.add(torrent.hash, hosts, health_map.get(torrent.hash))
         if claims is not None:
             claims.add(torrent.hash, torrent.uploaded, hosts)
+            if track_last:
+                claims.note_last(torrent.hash, getattr(torrent, 'last_activity', None))
         seed_secs = int(getattr(torrent, 'seeding_time', 0) or 0)
         if seed_secs > 0:
             seed_byte_secs += (torrent.size or 0) * seed_secs

@@ -56,15 +56,21 @@ class ClaimGroups:
     Keys are `sources.registration_key`s. `uploaded` is each registration's
     all-time upload as the listing gave it (P7's points), `hosts` its announce
     hosts, the list the source already built (never a copy).
-    """
-    __slots__ = ('_index', 'keys', '_parent', 'uploaded', 'hosts')
 
-    def __init__(self):
+    `last` is each registration's last activity (epoch seconds, 0 for none),
+    kept only with `track_last`, through `note_last`: the one scan that records
+    P14's baseline asks for it, and every other scan neither reads the field
+    nor stores anything, and calls `add` as it did before P14.
+    """
+    __slots__ = ('_index', 'keys', '_parent', 'uploaded', 'hosts', 'last')
+
+    def __init__(self, track_last=False):
         self._index = {}
         self.keys = []
         self._parent = array('i')
         self.uploaded = array('q')
         self.hosts = []
+        self.last = array('q') if track_last else None
 
     def add(self, key, uploaded, hosts):
         i = self._index.get(key)
@@ -78,6 +84,19 @@ class ClaimGroups:
                 self.uploaded.append(0)
             self.hosts.append(hosts)
         return i
+
+    def note_last(self, key, last):
+        """A registration's last activity for P14's baseline, after its `add`.
+        The first reading is kept, as `add` keeps the first figures."""
+        i = self._index.get(key)
+        if i is None or self.last is None or i < len(self.last):
+            return
+        while len(self.last) < i:
+            self.last.append(0)
+        try:
+            self.last.append(max(0, int(last or 0)))
+        except (TypeError, ValueError, OverflowError):
+            self.last.append(0)
 
     def find(self, i):
         parent = self._parent
@@ -579,15 +598,63 @@ def plan_upload_point(today, totals, stored):
     return {'write': write, 'delete': delete}
 
 
-def upload_windows(stored, live, today, windows=UPLOAD_WINDOWS):
-    """Each registration's upload in each window, and from when the history covers.
+def last_activity_map(claims):
+    """P14's baseline: every registration's last activity as this scan read it,
+    by `stable_hash` of its key. A registration the client gave none for is left
+    out, and the page reads its live figure instead."""
+    return {stable_hash(k): v for k, v in zip(claims.keys, claims.last) if v > 0}
+
+
+def day_epoch(d):
+    """A date's local midnight in epoch seconds, the client's own clock: where a
+    window starting that day begins."""
+    import time
+    return int(time.mktime(d.timetuple()))
+
+
+def _total_at(v, added, last, ws, p0):
+    """`(total, estimated)`: a registration's all-time upload at `ws`, a moment
+    before `p0`, when its total at `p0` was `v` (P14).
+
+    No point reaches back past `p0`, so the client's own two dates stand in:
+    nothing was uploaded before `added`, and nothing after `last`, its last
+    activity as read at or after `p0`. When `last` is before `p0`, it's when the
+    upload stopped, and a window starting after it holds none of `v`: a fact.
+    Otherwise the upload is spread evenly from `added` to whichever comes first,
+    `last` or `p0` (the lifetime average), which is an estimate. A client that
+    gave no `added` leaves all of `v` inside the window, the side that keeps a
+    title."""
+    if v <= 0:
+        return 0, False
+    if not added or added <= 0:
+        return 0, True
+    if ws <= added:
+        return 0, False
+    end = last if last and 0 < last <= p0 else p0
+    if ws >= end:
+        return v, False
+    # Below `v`, so a window's estimate is never 0: a zero is always a fact.
+    return min(int(v * (ws - added) / (end - added)), v - 1), True
+
+
+def upload_windows(stored, live, today, windows=UPLOAD_WINDOWS, facts=None, now=None):
+    """Each registration's upload in each window, from when the history covers,
+    and which figures are estimates.
 
     `stored` is `[(iso day, blob)]`, `live` `{key hash: all-time upload now}`.
-    Returns `({window: {key hash: bytes}}, first day or None)`. A window that
-    starts before the first point is measured from it, and the page says
-    "since" that day (P1). A registration missing at the window's start was
-    added since, so all of its upload counts; one whose total went down was
-    removed and re-added, and counts from zero.
+    Returns `({window: {key hash: bytes}}, first day or None, {window: {key
+    hash}})`. A registration missing at the window's start was added since, so
+    all of its upload counts; one whose total went down was removed and
+    re-added, and counts from zero.
+
+    Without `facts`, a window that starts before the first point is measured
+    from it, and the page says "since" that day (P1). With them (`{key hash:
+    (added, last activity now, earliest last activity read)}`, epoch seconds,
+    from the client), P14: the part before the first point is `_total_at`'s,
+    and a registration whose last activity is before the window's start
+    uploaded nothing in it, which is a fact whatever the points say (a kept
+    weekly or monthly point can start days before the window). With no points
+    at all, the live totals are the first point, taken `now`.
     """
     pts = []
     for day, blob in stored:
@@ -596,20 +663,49 @@ def upload_windows(stored, live, today, windows=UPLOAD_WINDOWS):
         except (TypeError, ValueError):
             continue
     pts.sort()
-    if not pts:
-        return {w: {} for w in windows}, None
-    first = pts[0][0]
+    est = {w: set() for w in windows}
+    if not pts and facts is None:
+        return {w: {} for w in windows}, None, est
+    first = pts[0][0] if pts else None
+    if facts is not None:
+        import time
+        p0 = day_epoch(first) if first else int(now if now is not None else time.time())
     out = {}
     merged = {}
     idx = 0
     for w in sorted(windows, reverse=True):
-        start = max(today - timedelta(days=w), first)
-        while idx < len(pts) and pts[idx][0] <= start:
-            merged.update(decode_point(pts[idx][1]))
-            idx += 1
-        out[w] = {k: (v - merged.get(k, 0) if v >= merged.get(k, 0) else v)
-                  for k, v in live.items()}
-    return out, first.isoformat()
+        begin = today - timedelta(days=w)
+        if first is not None:
+            start = max(begin, first)
+            while idx < len(pts) and pts[idx][0] <= start:
+                merged.update(decode_point(pts[idx][1]))
+                idx += 1
+        if facts is None or (first is not None and begin >= first):
+            vals = {k: (v - merged.get(k, 0) if v >= merged.get(k, 0) else v)
+                    for k, v in live.items()}
+        else:
+            ws = day_epoch(begin)
+            guessed = est[w]
+            vals = {}
+            for k, v in live.items():
+                at_first = merged.get(k, 0) if first is not None else v
+                if v < at_first:
+                    vals[k] = v
+                    continue
+                f = facts.get(k)
+                c, guess = _total_at(at_first, f[0] if f else None, f[2] if f else None, ws, p0)
+                vals[k] = v - c
+                if guess:
+                    guessed.add(k)
+        if facts is not None:
+            ws = day_epoch(begin)
+            guessed = est[w]
+            for k, f in facts.items():
+                if f[1] and 0 < f[1] < ws and k in vals:
+                    vals[k] = 0
+                    guessed.discard(k)
+        out[w] = vals
+    return out, (first.isoformat() if first else None), est
 
 
 # ── The page (P1, P6, P8) ───────────────────────────────────────────────────
@@ -637,10 +733,14 @@ def join_watch(cfg, row, titles, tag_labels, library, plays, local_path):
 
     Returns `(per_unit, counts)`: per unit `{'in_plex', 'kept', 'plays'}`, with
     `kept` `'label'`, `'tag'` or None and each play `[epoch day, pct,
-    episode]`; counts `{'plays', 'joined', 'elsewhere', 'unjoined'}`, where
-    `elsewhere` is a play of something Plex has that isn't a unit on disk (no
-    arr holds it, or its season has no files) and `unjoined` one whose item
-    Plex no longer lists (re-matched or deleted).
+    episode]`; counts `{'plays', 'joined', 'elsewhere', 'unjoined',
+    'movies_placed', 'shows_placed', 'shows_no_folder'}`, where `elsewhere` is
+    a play of something Plex has that isn't a unit on disk (no arr holds it,
+    or its season has no files) and `unjoined` one whose item Plex no longer
+    lists (re-matched or deleted). `*_placed` are Plex's items found on disk
+    (a movie by a file, a show by its series' folder) and `shows_no_folder`
+    the shows Plex gave no folder at all, which no series can be found by
+    (P12: every show read so before the folders were asked for).
     """
     from arr import media_path_key
     units = row.get('units') or []
@@ -687,9 +787,12 @@ def join_watch(cfg, row, titles, tag_labels, library, plays, local_path):
         if has_label(m) and per[hit]['kept'] is None:
             per[hit]['kept'] = 'label'
     show_series, show_known = {}, set()
+    no_folder = 0
     for s in (library or {}).get('shows') or []:
         show_known.add(s['key'])
         ser = None
+        if not s.get('folders'):
+            no_folder += 1
         for f in s.get('folders') or ():
             ser = folder_series.get(_nfc_key(local_path(f)))
             if ser is not None:
@@ -702,7 +805,9 @@ def join_watch(cfg, row, titles, tag_labels, library, plays, local_path):
             if has_label(s) and per[i]['kept'] is None:
                 per[i]['kept'] = 'label'
 
-    counts = {'plays': len(plays or ()), 'joined': 0, 'elsewhere': 0, 'unjoined': 0}
+    counts = {'plays': len(plays or ()), 'joined': 0, 'elsewhere': 0, 'unjoined': 0,
+              'movies_placed': len(movie_unit), 'shows_placed': len(show_series),
+              'shows_no_folder': no_folder}
     for p in plays or ():
         if p['kind'] == 'movie':
             i = movie_unit.get(p['key'])
@@ -727,18 +832,32 @@ def join_watch(cfg, row, titles, tag_labels, library, plays, local_path):
     return per, counts
 
 
-def torrent_facts(row, live_rows, points, today, windows=UPLOAD_WINDOWS):
-    """Each group's registrations with what the client says now (P1, P7).
+def _epoch(v):
+    try:
+        v = int(v)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return v if v > 0 else None
+
+
+def torrent_facts(row, live_rows, points, today, windows=UPLOAD_WINDOWS, baseline=None):
+    """Each group's registrations with what the client says now (P1, P7, P14).
 
     `live_rows` is `sources.list_torrents_detailed`' rows, or None when the
     client couldn't be asked in full: then every registration is `unknown` and
     the page protects every unit holding one (its H&R minimum can't be
     checked). A registration the client no longer lists is `gone`.
 
+    `baseline` is `db_load_upload_baseline()`'s `(day, blob)`: each
+    registration's last activity as the scan that took it read it (P14). It's
+    used only when taken on or after the first point's day, since a reading
+    from before it can't say when the upload before the point stopped.
+
     Returns `(groups, first_day)`: per group `{'units', 'extra', 'regs'}`, each
     reg `{'tracker', 'state', 'uploaded', 'seeding_time', 'added_on',
-    'last_activity', 'seeders', 'up'}` (`up` the upload in each window, in
-    `windows` order), and the first day the upload history covers.
+    'last_activity', 'seeders', 'up', 'est'}` (`up` the upload in each window,
+    in `windows` order, and `est` whether each is partly an estimate), and the
+    first day the upload history covers.
     """
     import sources
     live = None
@@ -746,15 +865,24 @@ def torrent_facts(row, live_rows, points, today, windows=UPLOAD_WINDOWS):
         live = {}
         for r in live_rows:
             live[sources.registration_key(r.get('instance_id'), r.get('hash'))] = r
-    up, first = ({}, None)
+    up, first, est = ({}, None, {})
     if live is not None:
-        totals = {}
+        early = {}
+        days = [d for d, _blob in points]
+        if baseline and (not days or baseline[0] >= min(days)):
+            early = decode_point(baseline[1])
+        totals, facts = {}, {}
         for k, r in live.items():
+            h = stable_hash(k)
             try:
-                totals[stable_hash(k)] = max(0, int(r.get('uploaded') or 0))
+                totals[h] = max(0, int(r.get('uploaded') or 0))
             except (TypeError, ValueError):
                 continue
-        up, first = upload_windows(points, totals, today, windows)
+            last = _epoch(r.get('last_activity'))
+            seen = early.get(h)
+            facts[h] = (_epoch(r.get('added_on')), last,
+                        min(seen, last) if seen and last else (seen or last))
+        up, first, est = upload_windows(points, totals, today, windows, facts=facts)
     out = []
     for g in row.get('groups') or []:
         regs = []
@@ -776,6 +904,7 @@ def torrent_facts(row, live_rows, points, today, windows=UPLOAD_WINDOWS):
                 'last_activity': r.get('last_activity'),
                 'seeders':       r.get('num_complete'),
                 'up':            [up.get(w, {}).get(h) for w in windows],
+                'est':           [h in est.get(w, ()) for w in windows],
             })
         out.append({'units': g[0], 'extra': g[2], 'regs': regs})
     return out, first

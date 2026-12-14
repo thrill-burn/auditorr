@@ -1057,7 +1057,7 @@ through your torrent client; search and grab happen through Sonarr/Radarr.
 
 **Which titles are safest to delete when the disk fills.** Prune lists the
 movies and seasons that take the most space for the least use: not watched by
-the people you count, not earning upload on the trackers you count, and past
+the people you count, not earning upload on the trackers you pick, and past
 every tracker's minimum seed time. It reads plays from Plex, and from Tautulli
 if you use it, so it needs a [Media Server](configuration.md#media-server-prune)
 set up in Settings. It's off until then.
@@ -1098,9 +1098,12 @@ said under the row.
     and 0 turns it off.
 - **Unknown**: Plex couldn't place the title, or the watch history couldn't
   be read. A title Prune can't read plays for is **never** a candidate:
-  "couldn't tell" is not "never watched". If a title you know is in Plex lands
-  here, check the Plex paths in Settings; the *Test* button there lists each
-  Plex library folder and whether auditorr can see it.
+  "couldn't tell" is not "never watched". A movie is placed by its files, and
+  a show by its folder, which has to be the folder Sonarr keeps the series in.
+  If a title you know is in Plex lands here, check the Plex paths in Settings;
+  the *Test* button there lists each Plex library folder and whether auditorr
+  can see it. The line at the top of the page says how many movies and shows
+  were found in Plex.
 
 ### Ranking
 
@@ -1115,16 +1118,34 @@ long it's been in the library.
 | **Space saver** | The biggest, with watching and upload still counted |
 | **Custom** | Your own weight for each, Off to High |
 
-Upload is counted only on the trackers whose upload you count (Settings →
-Media Server), over 7, 30, 90, 180 or 365 days. auditorr starts recording each
-torrent's upload the first scan after you set up Plex, so until it has a
-window's worth the row says *since* that day instead of the window.
+Upload is counted over 7, 30, 90, 180 or 365 days (*Upload over*), on every
+tracker or on the ones you pick (*Upload on*). auditorr starts recording each
+torrent's upload the first scan after you set up Plex. Your torrent client
+keeps only each torrent's total, not when it was uploaded, so until auditorr
+has a window's worth of its own records, the part of a window before them is
+worked out from what the client does keep:
+
+- A torrent with no activity since before the window starts uploaded nothing
+  in it. That's exact, so it can count as *No upload*.
+- Otherwise its upload before the records start is spread evenly over its
+  life, from when it was added up to its last activity: its lifetime average.
+  A figure that includes this is marked **≈**.
+
+The first scan also notes each torrent's last activity once, so a torrent that
+was idle for months and then picks up a peer still counts as idle before then.
+
+**Show** narrows the list by that upload: *No upload* keeps the titles that
+uploaded nothing on the picked trackers in the window (a title not seeded
+there at all included), *Some upload* the rest. A title whose torrent the
+client couldn't be asked about is in neither, since its upload isn't known.
 
 **Goal**: type how much space you need, and a line in the ranking marks where
 the titles above it reach it. Nothing is selected for you. *Thresholds* holds
 the day and month counts the piles use.
 
-Your ranking choices are kept in your browser.
+Your ranking choices are kept in your browser. The trackers picked and *Show*
+are kept only until you close the tab, so a filter left from last week never
+hides a title.
 
 ## Deleting torrents safely
 

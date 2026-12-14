@@ -39,7 +39,7 @@ from db import (
     db_get_latest_upload_snapshot,
     db_save_audit,
     db_get_meta, db_set_meta, db_update_meta, db_delete_meta,
-    db_load_upload_points,
+    db_load_upload_points, db_load_upload_baseline,
 )
 from state import (
     get_state, set_state, try_start_scanning,
@@ -901,7 +901,9 @@ def _prune_config(data, existing):
 
     A secret arrives blank or as `__stored__` when the page didn't change it, so
     either keeps the stored one. `PRUNE_WATCH_USERS` is None (everyone) or a list
-    of account ids as strings; the tracker rules are cast to their two fields."""
+    of account ids as strings. A tracker rule is its seed-time minimum alone, and
+    a tracker without one isn't stored: whose upload counts is picked on the
+    Prune page (P13), so a `counts` a stale page sends is dropped."""
     def text(key):
         return str(data.get(key, existing.get(key, DEFAULT_CONFIG[key])) or '').strip()
 
@@ -920,8 +922,9 @@ def _prune_config(data, existing):
     if isinstance(rules_in, dict):
         for name, rule in rules_in.items():
             if isinstance(name, str) and isinstance(rule, dict):
-                rules[name] = {'min_seed_days': int(rule.get('min_seed_days') or 0),
-                               'counts': bool(rule.get('counts', True))}
+                days = int(rule.get('min_seed_days') or 0)
+                if days > 0:
+                    rules[name] = {'min_seed_days': days}
     return {
         'PLEX_URL':          text('PLEX_URL'),
         'PLEX_TOKEN':        secret('PLEX_TOKEN'),
@@ -5931,7 +5934,8 @@ def _prune_build(cfg, phase):
     per = None
     try:
         phase('plex')
-        lib = watch.library(cfg, progress=lambda d, t: phase('plex', d, t))
+        lib = watch.library(cfg, progress=lambda d, t: phase('plex', d, t),
+                            folders_progress=lambda d, t: phase('folders', d, t))
         phase('plays')
         src, plays, viewers = watch.plays(cfg, progress=lambda d, t: phase('plays', d, t))
         _allowed, ignored = watch.viewer_filter(cfg)
@@ -5961,7 +5965,8 @@ def _prune_build(cfg, phase):
         log.warning("Prune: the client could not be listed: %s", type(e).__name__)
         torrents_out['message'] = 'The torrent client could not be listed'
     today = datetime.now().date()
-    groups, first_day = prune.torrent_facts(row, live_rows, db_load_upload_points(), today)
+    groups, first_day = prune.torrent_facts(row, live_rows, db_load_upload_points(), today,
+                                            baseline=db_load_upload_baseline())
     trackers = sorted({r['tracker'] for g in groups for r in g['regs'] if r.get('tracker')})
     rules = cfg.get('PRUNE_TRACKER_RULES') or {}
     return {
@@ -5973,7 +5978,11 @@ def _prune_build(cfg, phase):
                          'failed': [e.get('name') or e.get('connection_id') for e in title_errors]},
         'watch':        watch_out,
         'torrents':     torrents_out,
-        'uploads':      {'first_day': first_day, 'windows': list(prune.UPLOAD_WINDOWS)},
+        # `estimated`: before `first_day`, each torrent's figure is P14's
+        # stand-in (exact where its last activity says, else its lifetime
+        # average), so the page never reads a window as "since" that day.
+        'uploads':      {'first_day': first_day, 'windows': list(prune.UPLOAD_WINDOWS),
+                         'estimated': live_rows is not None},
         'trackers':     trackers,
         'tracker_rules': {t: rules[t] for t in trackers if t in rules},
         'units':        prune.unit_rows(row, titles, per,

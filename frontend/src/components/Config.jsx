@@ -359,10 +359,13 @@ function MediaServerSection({ conf, set, update, trackers, formGrid }) {
   const picks = Array.isArray(conf.PRUNE_WATCH_USERS) ? conf.PRUNE_WATCH_USERS : null
   const togglePick = id => update('PRUNE_WATCH_USERS',
     picks.includes(id) ? picks.filter(x => x !== id) : [...picks, id])
+  // A tracker's rule is its seed-time minimum alone: whose upload counts is
+  // picked on the Prune page, since it changes day to day (PRUNE P13).
   const rules = conf.PRUNE_TRACKER_RULES || {}
-  const setRule = (t, patch) => {
-    const next = { ...rules, [t]: { min_seed_days: 0, counts: true, ...(rules[t] || {}), ...patch } }
-    if (!next[t].min_seed_days && next[t].counts) delete next[t]
+  const setMinDays = (t, days) => {
+    const next = { ...rules }
+    if (days > 0) next[t] = { min_seed_days: days }
+    else delete next[t]
     update('PRUNE_TRACKER_RULES', next)
   }
   const caption = { fontSize: 'var(--font-sm)', color: 'var(--text-dim)', lineHeight: 1.5 }
@@ -456,9 +459,9 @@ function MediaServerSection({ conf, set, update, trackers, formGrid }) {
       </div>
 
       <div style={{ marginTop: 18, borderTop: '1px solid var(--border)', paddingTop: 14, display: 'flex', flexDirection: 'column', gap: 10 }}>
-        <span style={label}>Trackers</span>
+        <span style={label}>Seed-time minimums</span>
         <span style={caption}>
-          A title whose torrent hasn't seeded a tracker's minimum is never a candidate. Untick a tracker whose upload shouldn't count toward a title earning its keep.
+          A title whose torrent hasn't seeded a tracker's minimum is never a candidate. Which trackers' upload counts is picked on the Prune page.
         </span>
         {trackers.length === 0 && <span style={caption}>The trackers appear here after a scan.</span>}
         {trackers.map(t => {
@@ -468,20 +471,13 @@ function MediaServerSection({ conf, set, update, trackers, formGrid }) {
               <span style={{ fontFamily: 'var(--mono)', fontSize: 'var(--font-base)', color: 'var(--text)', minWidth: 200 }}>{t}</span>
               <span style={caption}>Seed at least</span>
               <input type="number" min="0" max="3650" value={r.min_seed_days || ''} placeholder="0" aria-label={`${t} minimum seed days`}
-                onChange={e => setRule(t, { min_seed_days: Math.max(0, Math.min(3650, Math.round(Number(e.target.value) || 0))) })}
+                onChange={e => setMinDays(t, Math.max(0, Math.min(3650, Math.round(Number(e.target.value) || 0))))}
                 style={{
                   width: 64, height: 'var(--control-h-lg)', padding: '0 10px', borderRadius: 'var(--r)',
                   border: '1px solid var(--border2)', background: 'var(--surface2)', color: 'var(--text)',
                   fontFamily: 'var(--mono)', fontSize: 'var(--font-base)', outline: 'none', textAlign: 'right',
                 }} />
               <span style={caption}>days</span>
-              <div role="checkbox" aria-checked={r.counts !== false} tabIndex={0}
-                onClick={() => setRule(t, { counts: r.counts === false })}
-                onKeyDown={e => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); setRule(t, { counts: r.counts === false }) } }}
-                style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', ...caption }}>
-                <Checkbox checked={r.counts !== false} onChange={() => setRule(t, { counts: r.counts === false })} />
-                Upload counts
-              </div>
             </div>
           )
         })}

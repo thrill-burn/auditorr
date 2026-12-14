@@ -126,6 +126,75 @@ export function withWeight(prefs, key, value) {
   return { ...prefs, preset: 'custom', weights: { ...prefs.weights, [key]: value } }
 }
 
+// ── The upload filter (P13) ──────────────────────────────────────────────────
+//
+// Whose upload counts, and whether to see only the titles with none (or some)
+// there. Picked on the page, since it changes day to day (the user,
+// 2026-12-14: it was a tick box per tracker in Settings). It's sessionStorage,
+// like Triage's and Cleanup's filters (#28): this page leads to deletes, and a
+// pick left from last week must not hide titles. `trackers` [] is every
+// tracker; `show` is 'all', 'none' (no upload in the window) or 'some'.
+export const FILTER_KEY = 'auditorr_prune_filter'
+export const SHOW_UPLOAD = ['all', 'none', 'some']
+
+export function normalizeFilter(raw) {
+  const f = { trackers: [], show: 'all' }
+  if (!raw || typeof raw !== 'object') return f
+  if (Array.isArray(raw.trackers)) {
+    f.trackers = [...new Set(raw.trackers.filter(t => typeof t === 'string' && t))]
+  }
+  if (SHOW_UPLOAD.includes(raw.show)) f.show = raw.show
+  return f
+}
+
+export function readFilter(storage) {
+  try {
+    const s = storage && storage.getItem(FILTER_KEY)
+    return normalizeFilter(s ? JSON.parse(s) : null)
+  } catch {
+    return normalizeFilter(null)
+  }
+}
+
+export function writeFilter(storage, filter) {
+  try {
+    storage && storage.setItem(FILTER_KEY, JSON.stringify(filter))
+  } catch { /* private mode, quota: the page still works */ }
+}
+
+// The picked trackers this answer still lists. A tracker gone since it was
+// picked drops out, and none left is every tracker, never none.
+export function pickedTrackers(data, filter) {
+  const known = new Set(data?.trackers || [])
+  return (filter?.trackers || []).filter(t => known.has(t))
+}
+
+// The groups the `show` choice keeps. "No upload" needs the figure known: a
+// torrent the client couldn't be asked about hasn't uploaded nothing, it's
+// unknown (P1), so it's in neither.
+export function filterGroups(groups, filter) {
+  if (filter?.show === 'none') return groups.filter(g => g.yieldKnown && g.yieldBytes === 0)
+  if (filter?.show === 'some') return groups.filter(g => g.yieldBytes > 0)
+  return groups
+}
+
+// The first day the upload history covers when it starts inside the window
+// (the figures are "since" it), else null. Never when the server estimated
+// the part before it (P14): then the window is the whole window.
+export function uploadSince(data, windowDays) {
+  if (data?.uploads?.estimated) return null
+  const first = data?.uploads?.first_day ? isoDay(data.uploads.first_day) : null
+  return first != null && first > data.today - windowDays ? first : null
+}
+
+// The day before which a window's figures are estimated (P14), when the
+// window starts before it, else null. With no history yet it's today.
+export function uploadEstimatedBefore(data, windowDays) {
+  if (!data?.uploads?.estimated || data.today == null) return null
+  const first = data.uploads.first_day ? isoDay(data.uploads.first_day) : data.today
+  return first > data.today - windowDays ? first : null
+}
+
 // ── Dates ────────────────────────────────────────────────────────────────────
 
 // An epoch day as [year, day of year 0–365, month 0–11], in UTC.
@@ -314,18 +383,20 @@ export function groupTitle(units) {
 
 // ── Groups ───────────────────────────────────────────────────────────────────
 
-// Every group with its piles, reasons and score. `data` is the page's payload.
-export function buildGroups(data, prefs) {
+// Every group with its piles, reasons and score. `data` is the page's payload,
+// `filter` the upload filter (whose upload counts; `show` is `filterGroups`').
+export function buildGroups(data, prefs, filter) {
   const today = data.today
   const units = data.units || []
   const ctx = { today, prefs, recentSeasons: recentSeasons(units, today, prefs) }
   const classes = units.map(u => classifyUnit(u, ctx))
   const wi = Math.max(0, WINDOWS.indexOf(prefs.window))
   const rules = data.tracker_rules || {}
-  const firstUpload = data.uploads?.first_day ? isoDay(data.uploads.first_day) : null
+  const picked = pickedTrackers(data, filter)
+  const counts = r => !picked.length || picked.includes(r.tracker)
   const clientOk = !!data.torrents?.ok
   const windowStart = today - prefs.window
-  const since = firstUpload != null && firstUpload > windowStart ? firstUpload : null
+  const since = uploadSince(data, prefs.window)
   const span = Math.max(1, today - (since ?? windowStart))
 
   const out = (data.groups || []).map((g, id) => {
@@ -347,8 +418,14 @@ export function buildGroups(data, prefs) {
         reasons.push({ kind: 'seeders', tracker: r.tracker, seeders: r.seeders })
       }
     }
-    const counted = live.filter(r => rules[r.tracker]?.counts !== false)
+    const counted = live.filter(counts)
     const yieldBytes = counted.reduce((s, r) => s + (isInt(r.up?.[wi]) ? r.up[wi] : 0), 0)
+    // Known only when the client answered for every torrent and each counted
+    // one has a figure for the window: "couldn't ask" never reads as nothing.
+    const yieldKnown = !regs.some(r => r.unknown) && counted.every(r => isInt(r.up?.[wi]))
+    // Partly the lifetime-average stand-in from before the history began (P14).
+    // A zero never is: the server reads a zero only from the client's facts.
+    const yieldEstimated = counted.some(r => r.est?.[wi] === true)
     const addedDays = us.map(addedDay).filter(isInt)
     const regAdded = live.map(r => r.added_on).filter(v => isInt(v) && v > 0).map(v => Math.floor(v / 86400))
     const newest = addedDays.length ? Math.max(...addedDays) : regAdded.length ? Math.max(...regAdded) : null
@@ -365,8 +442,11 @@ export function buildGroups(data, prefs) {
       id, units: us, ...groupTitle(us), bytes, held, copies, freed, extra: g.extra || 0,
       regs, live: live.length, gone: regs.filter(r => r.gone).length,
       trackers: [...new Set(live.map(r => r.tracker).filter(Boolean))],
-      uncounted: [...new Set(live.filter(r => rules[r.tracker]?.counts === false).map(r => r.tracker))],
-      yieldBytes, yieldSince: since, yieldSpan: span,
+      // Trackers it seeds on that the pick leaves out, and whether it seeds on
+      // any the pick keeps (a title on none of them reads "not on …").
+      outside: [...new Set(live.filter(r => !counts(r)).map(r => r.tracker).filter(Boolean))],
+      onPicked: counted.length > 0,
+      yieldBytes, yieldKnown, yieldEstimated, yieldSince: since, yieldSpan: span,
       minSeeders: seeders.length ? Math.min(...seeders) : null,
       ageDays, lastPlay: lasts.length ? Math.max(...lasts) : null,
       pile, reasons, gate,

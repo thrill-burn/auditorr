@@ -110,8 +110,8 @@ PAYLOAD = {
     'today': TODAY, 'units': UNITS, 'groups': GROUPS,
     'torrents': {'ok': True},
     'uploads': {'first_day': '2026-11-01', 'windows': [7, 30, 90, 180, 365]},
-    'tracker_rules': {'h.example': {'min_seed_days': 14, 'counts': True},
-                      'u.example': {'min_seed_days': 0, 'counts': False}},
+    'trackers': ['a.example', 'h.example', 'u.example'],
+    'tracker_rules': {'h.example': {'min_seed_days': 14}},
     'season_cases': SEASON_CASES,
 }
 
@@ -124,11 +124,26 @@ const prefs = R.normalizePrefs(null)
 const groups = R.buildGroups(payload, prefs)
 const ctx = { today: payload.today, prefs, recentSeasons: new Map([['sonarr|7', [1]]]) }
 const strip = g => ({ id: g.id, pile: g.pile, cls: g.cls, title: g.title, sub: g.sub, freed: g.freed,
-  reasons: g.reasons, gate: g.gate, yieldBytes: g.yieldBytes, yieldSince: g.yieldSince, score: g.score,
-  ageDays: g.ageDays, uncounted: g.uncounted, gone: g.gone, live: g.live, copies: g.copies,
-  held: g.held })
+  reasons: g.reasons, gate: g.gate, yieldBytes: g.yieldBytes, yieldKnown: g.yieldKnown,
+  yieldSince: g.yieldSince, score: g.score, ageDays: g.ageDays, outside: g.outside,
+  onPicked: g.onPicked, gone: g.gone, live: g.live, copies: g.copies, held: g.held })
 const rank = ps => R.rankCandidates(R.buildGroups(payload, ps)).map(g => g.id)
 const offline = R.buildGroups({ ...payload, torrents: { ok: false } }, prefs)
+// The upload filter: a.example picked (and one the payload no longer lists).
+const pickA = { trackers: ['a.example', 'gone.example'], show: 'all' }
+const groupsA = R.buildGroups(payload, prefs, pickA)
+// The client didn't answer: every registration is unknown, as the server sends it.
+const unasked = { ...payload, torrents: { ok: false },
+  groups: payload.groups.map(g => ({ ...g, regs: g.regs.map(r => ({ tracker: r.tracker, unknown: true })) })) }
+const sstore = { v: null, getItem() { return this.v }, setItem(k, v) { this.v = v } }
+R.writeFilter(sstore, { trackers: ['u.example'], show: 'none' })
+// The server estimated what came before the first point (P14): only
+// u.example's figure on title 8 is partly an estimate, in the longer windows.
+const estPayload = { ...payload, uploads: { ...payload.uploads, estimated: true },
+  groups: payload.groups.map((g, i) => (i !== 8 ? g : { ...g, regs: g.regs.map(r => ({
+    ...r, est: r.tracker === 'u.example' ? [false, false, true, true, true] : [false, false, false, false, false] })) })) }
+const estAll = R.buildGroups(estPayload, prefs)
+const estA = R.buildGroups(estPayload, prefs, pickA)
 // A show watched all year for five years: 1,825 completed plays.
 const busy = { ...payload.units[3], plays: Array.from({ length: 1825 }, (_, i) => [payload.today - i, 100, null]) }
 const t0 = Date.now()
@@ -148,6 +163,24 @@ console.log(JSON.stringify({
   goalShort: R.goalCut(R.rankCandidates(groups), 10 * 1024 ** 4),
   goalNone: R.goalCut(R.rankCandidates(groups), 0),
   offline: offline.map(g => [g.id, g.pile, g.reasons.map(r => r.kind), g.gate]),
+  picked: R.pickedTrackers(payload, pickA),
+  groupsA: groupsA.map(strip),
+  rankSeedA: R.rankCandidates(R.buildGroups(payload, R.withPreset(prefs, 'seed'), pickA)).map(g => g.id),
+  none: R.filterGroups(groupsA, { show: 'none' }).map(g => g.id),
+  some: R.filterGroups(groupsA, { show: 'some' }).map(g => g.id),
+  all: R.filterGroups(groupsA, { show: 'all' }).length,
+  noneUnasked: R.filterGroups(R.buildGroups(unasked, prefs), { show: 'none' }).map(g => g.id),
+  someUnasked: R.filterGroups(R.buildGroups(unasked, prefs), { show: 'some' }).map(g => g.id),
+  filters: [R.normalizeFilter(null), R.normalizeFilter({ trackers: ['a', 'a', 3, ''], show: 'bogus' }),
+            R.readFilter(thrower), R.readFilter(sstore),
+            R.pickedTrackers(payload, { trackers: ['gone.example'] })],
+  since: [R.uploadSince(payload, 90), R.uploadSince(payload, 30), R.uploadSince({ today: payload.today }, 90)],
+  est: { all8: [estAll[8].yieldEstimated, estAll[8].yieldSince, estAll[8].yieldSpan, estAll[8].yieldBytes],
+         all9: estAll[9].yieldEstimated, a8: estA[8].yieldEstimated, plain8: groups[8].yieldEstimated,
+         since: R.uploadSince(estPayload, 90),
+         before: [R.uploadEstimatedBefore(estPayload, 90), R.uploadEstimatedBefore(estPayload, 30),
+                  R.uploadEstimatedBefore(payload, 90),
+                  R.uploadEstimatedBefore({ ...estPayload, uploads: { estimated: true } }, 90)] },
   seasonCases: payload.season_cases.map(u => R.classifyUnit(u, ctx)),
   gates: R.GATES,
   busy: [busyCls.cls, busyMs],
@@ -234,13 +267,62 @@ class PruneRulesTests(unittest.TestCase):
         self.assertEqual(self.g[16]['held'], 10 * GB)
         self.assertEqual(self.g[16]['copies'], 2)
 
-    def test_yield_counts_the_trackers_that_count_and_says_since_when(self):
+    def test_yield_counts_every_tracker_until_some_are_picked_and_says_since_when(self):
         g = self.g[8]
-        self.assertEqual(g['yieldBytes'], 60 * GB)
-        self.assertEqual(g['uncounted'], ['u.example'])
+        self.assertEqual(g['yieldBytes'], 560 * GB)
+        self.assertEqual(g['outside'], [])
+        self.assertTrue(g['onPicked'] and g['yieldKnown'])
         self.assertEqual(g['yieldSince'], (date(2026, 11, 1) - date(1970, 1, 1)).days)
         self.assertEqual(self.g[10]['gone'], 1)
         self.assertEqual(self.g[10]['live'], 1)
+
+    def test_a_picked_tracker_is_the_only_upload_that_counts(self):
+        self.assertEqual(self.got['picked'], ['a.example'], 'a tracker no longer listed drops out')
+        a = {g['id']: g for g in self.got['groupsA']}
+        self.assertEqual(a[8]['yieldBytes'], 60 * GB)
+        self.assertEqual(a[8]['outside'], ['u.example'])
+        # Seeded on another tracker only: nothing up on the one picked.
+        self.assertEqual((a[11]['yieldBytes'], a[11]['onPicked'], a[11]['outside']),
+                         (0, False, ['h.example']))
+        self.assertEqual(a[11]['reasons'], self.g[11]['reasons'], "a pick never lifts a tracker's minimum")
+        self.assertEqual(set(self.got['rankSeedA']), {8, 9, 10, 13, 16})
+
+    def test_no_upload_and_some_upload_split_the_titles_and_unknown_is_in_neither(self):
+        self.assertEqual(self.got['some'], [8])
+        self.assertEqual(sorted(self.got['none'] + self.got['some']), list(range(len(self.g))))
+        self.assertEqual(self.got['all'], len(self.g))
+        self.assertIn(15, self.got['none'], 'not seeding at all is no upload')
+        # The client didn't answer: a title with a torrent hasn't uploaded
+        # nothing, it's unknown, so it's in neither (P1).
+        with_regs = {8, 9, 10, 11, 12, 13}
+        self.assertFalse(with_regs & set(self.got['noneUnasked']))
+        self.assertEqual(self.got['someUnasked'], [])
+        self.assertIn(0, self.got['noneUnasked'])
+
+    def test_the_filter_falls_back_and_stays_in_the_session(self):
+        empty, bad, blocked, stored, gone = self.got['filters']
+        self.assertEqual(empty, {'trackers': [], 'show': 'all'})
+        self.assertEqual(bad, {'trackers': ['a'], 'show': 'all'})
+        self.assertEqual(blocked, {'trackers': [], 'show': 'all'})
+        self.assertEqual(stored, {'trackers': ['u.example'], 'show': 'none'})
+        self.assertEqual(gone, [], 'every picked tracker gone: every tracker counts, never none')
+
+    def test_upload_since_is_said_only_inside_the_window(self):
+        first = (date(2026, 11, 1) - date(1970, 1, 1)).days
+        self.assertEqual(self.got['since'], [first, None, None])
+
+    def test_an_estimated_window_is_the_whole_window_and_says_so(self):
+        """P14: the server estimated the upload before the first point, so the
+        window reaches back all the way and the figure is marked as a guess
+        only when a counted torrent's is."""
+        e = self.got['est']
+        self.assertEqual(e['all8'], [True, None, 90, 560 * GB])
+        self.assertFalse(e['all9'])
+        self.assertFalse(e['a8'], "an estimate on a tracker not picked doesn't count")
+        self.assertFalse(e['plain8'], 'a payload from before P14 estimates nothing')
+        self.assertIsNone(e['since'])
+        first = (date(2026, 11, 1) - date(1970, 1, 1)).days
+        self.assertEqual(e['before'], [first, None, None, TODAY])
 
     def test_age_falls_back_to_the_torrent_and_none_reads_none(self):
         self.assertIsNone(self.g[15]['ageDays'])

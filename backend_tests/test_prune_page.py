@@ -101,7 +101,16 @@ def test_plays_join_by_rating_key_and_by_show_and_season():
     per, counts = _join(plays=plays)
     assert per[0]['plays'] == [[10, 92, None]]
     assert per[1]['plays'] == [[21, 100, 1]] and per[2]['plays'] == [[20, 40, 1]]
-    assert counts == {'plays': 8, 'joined': 3, 'elsewhere': 3, 'unjoined': 2}
+    assert counts == {'plays': 8, 'joined': 3, 'elsewhere': 3, 'unjoined': 2,
+                      'movies_placed': 1, 'shows_placed': 1, 'shows_no_folder': 0}
+
+
+def test_a_show_plex_gives_no_folder_is_counted_and_its_seasons_stay_unknown():
+    lib = {'movies': [], 'shows': [{'key': '200', 'folders': [], 'labels': []}]}
+    per, counts = _join(lib=lib, plays=[_play('episode', '9', DAY, show='200', season=1)])
+    assert not per[1]['in_plex'] and not per[2]['in_plex']
+    assert counts['shows_no_folder'] == 1 and counts['shows_placed'] == 0
+    assert counts['elsewhere'] == 1 and counts['joined'] == 0
 
 
 def test_keep_is_a_plex_label_or_an_arr_tag_in_any_case():
@@ -128,11 +137,16 @@ def test_a_plex_path_maps_to_the_media_path_when_no_local_path_is_set():
 
 # ── Torrents ────────────────────────────────────────────────────────────────
 
+A_ADDED, A_LAST = prune.day_epoch(date(2025, 6, 1)), prune.day_epoch(date(2026, 1, 19)) + 3600
+
+
 def _live(**over):
     base = {'A': {'hash': 'A', 'instance_id': None, 'uploaded': 900, 'state': 'uploading',
-                  'seeding_time': 86400 * 40, 'added_on': 1, 'last_activity': 2, 'num_complete': 3},
+                  'seeding_time': 86400 * 40, 'added_on': A_ADDED, 'last_activity': A_LAST,
+                  'num_complete': 3},
             'P': {'hash': 'P', 'instance_id': None, 'uploaded': 10, 'state': 'stalledUP',
-                  'seeding_time': 5, 'added_on': 1, 'last_activity': 0, 'num_complete': 1}}
+                  'seeding_time': 5, 'added_on': prune.day_epoch(date(2026, 1, 5)),
+                  'last_activity': 0, 'num_complete': 1}}
     base.update(over)
     return [r for r in base.values() if r is not None]
 
@@ -142,11 +156,38 @@ def test_a_registration_the_client_no_longer_lists_is_gone():
     groups, first = prune.torrent_facts(_row(), _live(), list(point['write'].items()),
                                         date(2026, 1, 20), windows=(7, 30))
     a, b = groups[0]['regs']
-    assert a['tracker'] == 'a.example' and a['seeders'] == 3 and a['up'] == [500, 500]
+    assert a['tracker'] == 'a.example' and a['seeders'] == 3
+    # 7 days is inside the history; 30 starts before it, so the 400 before the
+    # first point is spread over the torrent's life up to it (P14).
+    ws = prune.day_epoch(date(2025, 12, 21))
+    c = int(400 * (ws - A_ADDED) / (prune.day_epoch(date(2026, 1, 1)) - A_ADDED))
+    assert a['up'] == [500, 900 - c] and a['est'] == [False, True]
     assert b == {'tracker': 'b.example', 'gone': True}
     assert groups[0]['extra'] == 7 and groups[1]['units'] == [1, 2]
-    assert groups[1]['regs'][0]['up'] == [10, 10], 'added since the first point: all of it'
+    p = groups[1]['regs'][0]
+    assert p['up'] == [10, 10] and p['est'] == [False, False], 'added since the first point: all of it'
     assert first == '2026-01-01'
+
+
+def _facts_with(baseline):
+    point = prune.plan_upload_point(date(2026, 1, 1), {prune.stable_hash('A'): 400}, [])
+    groups, _first = prune.torrent_facts(_row(), _live(), list(point['write'].items()),
+                                         date(2026, 1, 20), windows=(30,), baseline=baseline)
+    return groups[0]['regs'][0]
+
+
+def test_the_baseline_says_when_the_upload_before_the_first_point_stopped():
+    """A idled from Dec 1 (as the scan that took the baseline read it) until it
+    woke on Jan 19: none of the 400 falls in a window from Dec 21."""
+    early = prune.encode_point({prune.stable_hash('A'): prune.day_epoch(date(2025, 12, 1))})
+    a = _facts_with(('2026-01-01', early))
+    assert a['up'] == [500] and a['est'] == [False]
+    # Taken before the first point, it can't say when the upload before it stopped.
+    a = _facts_with(('2025-12-31', early))
+    assert a['up'][0] > 500 and a['est'] == [True]
+    # A later live reading never overrides an earlier one, nor the other way about.
+    late = prune.encode_point({prune.stable_hash('A'): A_LAST + 86400})
+    assert _facts_with(('2026-01-01', late)) == _facts_with(None)
 
 
 def test_a_client_that_could_not_be_asked_makes_every_registration_unknown():
@@ -199,6 +240,65 @@ def test_plex_pages_a_listing_until_it_is_whole():
     assert movies[3]['labels'] == ['keep'] and movies[0]['files'] == ['/plex/m/0.mkv']
     assert len(s.calls) == 3 and s.calls[0][1] == {'type': 1}
     assert s.calls[0][2]['X-Plex-Token'] == 't'
+
+
+def _plex_server(shows_listed, folders, calls):
+    """A Plex that answers as a real one does (P12): its section listing gives a
+    show no `Location`, and `/library/metadata/{k1,k2,…}` gives each its own.
+    `shows_listed` is the listing's rows, `folders` `{key: [path]}`."""
+    def answer(url, params, headers):
+        path = url[len('http://plex:32400'):]
+        calls.append(path)
+        if path == '/library/sections':
+            return _Resp({'MediaContainer': {'Directory': [
+                {'key': '1', 'type': 'movie', 'title': 'Movies', 'Location': [{'path': '/plex/movies'}]},
+                {'key': '2', 'type': 'show', 'title': 'TV', 'Location': [{'path': '/plex/tv'}]}]}})
+        if path == '/library/sections/1/all':
+            return _Resp({'MediaContainer': {'totalSize': 1, 'Metadata': [
+                {'ratingKey': '100', 'Media': [{'Part': [{'file': '/plex/movies/Film (2001)/Film.mkv'}]}]}]}})
+        if path == '/library/sections/2/all':
+            return _Resp({'MediaContainer': {'totalSize': len(shows_listed), 'Metadata': shows_listed}})
+        if path.startswith('/library/metadata/'):
+            keys = path[len('/library/metadata/'):].split(',')
+            return _Resp({'MediaContainer': {'Metadata': [
+                {'ratingKey': k, 'type': 'show', 'Location': [{'path': p} for p in folders[k]]}
+                for k in keys if k in folders]}})
+        return _Resp({}, status=404)
+    return _Session(answer)
+
+
+def test_a_show_s_folder_comes_from_its_metadata_since_the_listing_has_none():
+    calls = []
+    listed = [{'ratingKey': '200', 'type': 'show', 'Label': [{'tag': 'Keep'}]},
+              {'ratingKey': '201', 'type': 'show'},
+              {'ratingKey': '202', 'type': 'show', 'Location': [{'path': '/plex/tv/Listed'}]}]
+    s = _plex_server(listed, {'200': ['/plex/tv/Show'], '201': ['/plex/tv/Elsewhere'],
+                              '202': ['/plex/tv/Listed']}, calls)
+    with patch.object(_plex.requests, 'get', s.get), patch.object(_plex, 'METADATA_BATCH', 1):
+        lib = watch.library(CFG)
+    assert {x['key']: x['folders'] for x in lib['shows']} == {
+        '200': ['/plex/tv/Show'], '201': ['/plex/tv/Elsewhere'], '202': ['/plex/tv/Listed']}
+    # One call per batch, and only for the shows the listing gave no folder.
+    assert [c for c in calls if c.startswith('/library/metadata/')] == \
+        ['/library/metadata/200', '/library/metadata/201']
+    # Joined as the page joins it: the series' seasons are found by its folder.
+    per, counts = _join(lib=lib, plays=[_play('episode', '9', DAY, show='200', season=1, episode=1)])
+    assert per[1]['in_plex'] and per[2]['in_plex'] and per[1]['kept'] == 'label'
+    assert per[1]['plays'] == [[1, 100, 1]]
+    assert counts['shows_placed'] == 1 and counts['shows_no_folder'] == 0
+    assert counts['movies_placed'] == 1
+
+
+def test_a_show_whose_metadata_has_no_folder_is_left_with_none():
+    calls = []
+    s = _plex_server([{'ratingKey': '200', 'type': 'show'}, {'ratingKey': '201', 'type': 'show'}],
+                     {'200': [], '201': ['/plex/tv/Elsewhere']}, calls)
+    with patch.object(_plex.requests, 'get', s.get):
+        lib = watch.library(CFG)
+    assert {x['key']: x['folders'] for x in lib['shows']} == {'200': [], '201': ['/plex/tv/Elsewhere']}
+    assert calls.count('/library/metadata/200,201') == 1, 'one call for both'
+    _per, counts = _join(lib=lib)
+    assert counts['shows_no_folder'] == 1
 
 
 @pytest.mark.parametrize('resp, needle', [
@@ -373,9 +473,11 @@ def test_the_build_joins_everything_and_says_what_it_could_not_ask():
             patch('app.db_load_upload_points', return_value=[]):
         out = app._prune_build(dict(CFG), phase)
     assert out['watch']['ok'] and out['watch']['joined'] == 1 and out['watch']['first_play'] == 10
+    assert out['watch']['movies_placed'] == 1 and out['watch']['shows_placed'] == 1
     assert out['torrents'] == {'ok': False, 'message': 'The torrent client could not be listed'}
     assert out['units'][0]['kept'] == 'tag' and out['units'][0]['plays'] == [[10, 100, None]]
     assert all(r.get('unknown') for g in out['groups'] for r in g['regs'])
+    assert out['uploads']['estimated'] is False, 'nothing to estimate from'
     assert out['trackers'] == ['a.example', 'b.example']
 
 
@@ -391,4 +493,5 @@ def test_a_plex_that_did_not_answer_leaves_every_unit_unknown():
         out = app._prune_build(dict(CFG), phase)
     assert out['watch'] == {'source': 'plex', 'ok': False,
                             'message': 'Plex refused the token (401)'}
+    assert out['uploads']['estimated'] is True
     assert all(u['in_plex'] is None for u in out['units'])

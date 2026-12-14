@@ -531,6 +531,8 @@ def _process_instance(session, base, inst, remote_path, local_path,
         elif entry['status'] == 'Paused':
             entry['status'] = status
 
+    # Prune's one-time baseline (P14) is the only reader of last activity here.
+    track_last = claims is not None and claims.last is not None
     for torrent in torrents:
         nt = _norm_torrent(torrent)
         th = nt['hash']
@@ -581,6 +583,8 @@ def _process_instance(session, base, inst, remote_path, local_path,
                 tally.add(th, hosts, health_map.get(th))
             if claims is not None:
                 claims.add(reg, nt['uploaded'], hosts)
+                if track_last:
+                    claims.note_last(reg, _pick(torrent, 'last_activity', 'lastActivity'))
 
         # **Bytes de-duplicate by path.** One payload is one set of bytes on
         # disk however many registrations stand on it, so the key is the
