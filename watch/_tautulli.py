@@ -6,6 +6,11 @@ paused-and-resumed play is one row), newest first. A row carries the item's
 season and episode index, which is what joins it to a season unit without
 asking Plex about the episode. `percent_complete` is how far the play got.
 
+**A rating key is the one Plex had on the day of the play.** Plex gives a
+show a new one when it's removed and added again, so Tautulli's older plays of
+it name a show Plex no longer lists (`unjoined` on the page). Plex's own history
+keeps views by guid, which is one reason both are read (P15).
+
 No address or key is logged: a failure logs its exception's type.
 """
 
@@ -98,6 +103,10 @@ def history(cfg, progress=None, session=None):
                 'at':      at,
                 'pct':     max(0, min(100, pct)) if pct is not None else 0,
                 'user':    str(h.get('user_id')) if h.get('user_id') is not None else '',
+                'src':     'tautulli',
+                # When the (grouped) play last stopped, which is how Plex's own
+                # record of the same viewing is recognised (`watch.merge_plays`).
+                'until':   _int(h.get('stopped')),
             })
         start += len(rows)
         if progress:

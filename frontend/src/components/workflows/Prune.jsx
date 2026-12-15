@@ -8,7 +8,8 @@ import {
 import {
   readPrefs, writePrefs, withPreset, withWeight, buildGroups, rankCandidates, goalCut,
   readFilter, writeFilter, filterGroups, pickedTrackers, uploadSince, uploadEstimatedBefore,
-  PRESETS, WEIGHT_KEYS, WINDOWS, THRESHOLDS, CLASSES, GATES, agoText, dayText,
+  withClassLevel, classesAtDefaults, withClassDefaults, classTally, levelOf, pileOf, seasonLabel,
+  PRESETS, WEIGHT_KEYS, WINDOWS, THRESHOLDS, CLASSES, CLASS_KEYS, GATES, agoText, dayText,
 } from './pruneRules'
 
 // ── Prune (PRUNE, prompts/active/PRUNE.md) ───────────────────────────────────
@@ -33,6 +34,7 @@ const PHASES = {
   plex: "Reading Plex's library",
   folders: "Reading Plex's show folders",
   plays: 'Reading the watch history',
+  plays_plex: "Reading Plex's watch history",
   client: 'Asking the torrent client',
 }
 
@@ -40,17 +42,25 @@ const WEIGHT_LABELS = { size: 'Size', watch: 'Watch history', yield: 'Upload', a
 const WEIGHT_OPTIONS = [
   { value: 0, label: 'Off' }, { value: 1, label: 'Low' }, { value: 2, label: 'Normal' }, { value: 3, label: 'High' },
 ]
-const THRESHOLD_LABELS = {
-  newDays:         ['New for', 'days', 'A title nobody has played stays protected this long after it was added.'],
-  recentDays:      ['Recent play', 'days', 'A play this recent keeps the next season protected (Up next).'],
-  doneMonths:      ['Done after', 'months', 'A finished title becomes a candidate once nobody has played it for this long.'],
-  abandonedMonths: ['Abandoned after', 'months', 'A title started and not finished becomes a candidate after this long.'],
-  regularGapDays:  ['Regular across', 'days', 'Plays spread over at least this many days mark a title watched regularly.'],
-  regularMonths:   ['Regular within', 'months', '…as long as the last of them was this recent.'],
-  lastSeeders:     ['Protect at seeders', '≤', 'A torrent with this many seeders or fewer, counting you, keeps its title. 0 turns it off.'],
-}
+const WEIGHT_WORD = { 3: 'high', 2: 'normal', 1: 'low', 0: 'off' }
+// A class's prune priority (P16): Never keeps it protected.
+const LEVEL_OPTIONS = [
+  { value: 'never', label: 'Never' }, { value: 'low', label: 'Low' },
+  { value: 'normal', label: 'Normal' }, { value: 'high', label: 'High' },
+]
+const LEVEL_LABEL = Object.fromEntries(LEVEL_OPTIONS.map(o => [o.value, o.label]))
 
 const plural = (n, word, many) => `${n.toLocaleString()} ${n === 1 ? word : (many || `${word}s`)}`
+// "a", "a and b", "a, b and c".
+const listText = xs => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`)
+
+// What a preset weighs, in words: "Watch history high; size, upload and age low."
+function weightsText(weights) {
+  const by = {}
+  for (const k of WEIGHT_KEYS) (by[weights[k]] ||= []).push(WEIGHT_LABELS[k].toLowerCase())
+  const s = [3, 2, 1, 0].filter(v => by[v]).map(v => `${listText(by[v])} ${WEIGHT_WORD[v]}`).join('; ')
+  return `${s.charAt(0).toUpperCase()}${s.slice(1)}.`
+}
 
 // ── Small pieces ─────────────────────────────────────────────────────────────
 
@@ -58,7 +68,7 @@ const ROW_LABEL = { fontSize: 'var(--font-base)', fontWeight: 600, color: 'var(-
 const CAPTION = { fontSize: 'var(--font-sm)', color: 'var(--text-dim)', lineHeight: 1.5 }
 const READOUT = { fontSize: 'var(--font-sm)', fontFamily: 'var(--mono)', color: 'var(--text-dim)' }
 
-function NumberInput({ value, onChange, min, max, width = 72, ariaLabel }) {
+function NumberInput({ value, onChange, min, max, width = 72, ariaLabel, small = false }) {
   const [focused, setFocused] = useState(false)
   const [text, setText] = useState(String(value ?? ''))
   useEffect(() => { if (!focused) setText(String(value ?? '')) }, [value, focused])
@@ -71,7 +81,7 @@ function NumberInput({ value, onChange, min, max, width = 72, ariaLabel }) {
       onChange={e => { setText(e.target.value); commit(e.target.value) }}
       onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
       style={{
-        width, height: 'var(--control-h-lg)', padding: '0 10px', borderRadius: 'var(--r)',
+        width, height: small ? 'var(--control-h)' : 'var(--control-h-lg)', padding: small ? '0 8px' : '0 10px', borderRadius: 'var(--r)',
         border: `1px solid ${focused ? 'var(--accent)' : 'var(--border2)'}`,
         background: 'var(--surface2)', color: 'var(--text)', fontFamily: 'var(--mono)',
         fontSize: 'var(--font-base)', outline: 'none', textAlign: 'right', transition: 'border 0.12s',
@@ -91,19 +101,45 @@ function Row({ label, children, hint }) {
 
 // ── One group ────────────────────────────────────────────────────────────────
 
-function classNote(c, service) {
+// Why a movie or season is in its class, with the numbers that put it there
+// (P16). The readouts above it say when it was last played and added, so this
+// says what was played and the rule's own number, never those again.
+function classWhy(c, u, prefs) {
+  const sonarr = u.service === 'sonarr'
+  const months = n => plural(n, 'month')
+  const partly = sonarr
+    ? `${Math.min(c.finished ?? 0, c.of ?? 0)} of ${plural(c.of ?? 0, 'episode')} finished`
+    : `Played to ${c.best ?? 0}%, short of the ${prefs.finishedPct}% that counts as finished`
+  const whole = sonarr ? 'Every episode finished' : 'Finished'
   switch (c.cls) {
     case 'unknown':
       if (c.note !== 'not_in_plex') return "The watch history couldn't be read, so nobody's plays can be."
-      return service === 'sonarr'
+      return sonarr
         ? "Plex has no show in this series' folder. If it's in Plex, check the Plex path in Settings."
         : "Plex lists none of its files. If it's in Plex, check the Plex path in Settings."
     case 'kept': return c.note === 'tag' ? 'Tagged keep in the arr.' : 'Labelled keep in Plex.'
+    case 'regular': return `Finished plays spread across ${plural(c.span ?? 0, 'day')}: watched regularly.`
     case 'seasonal': return `Watched again at the same time of year: back in ${c.note}.`
-    case 'upnext': return 'A later season of a show being watched now.'
-    case 'new': return c.note === 'age_unknown' ? "No plays, and no added date to tell its age." : null
+    case 'upnext': return `Never played, and an earlier season was played in the last ${plural(prefs.recentDays, 'day')}.`
+    case 'new':
+      return c.note === 'age_unknown' ? "No plays, and no added date to tell its age."
+        : `Never played. It's Shelf once it's been in the library ${plural(prefs.newDays, 'day')}.`
+    case 'shelf': return `Never played, in the library ${plural(prefs.newDays, 'day')} or more.`
+    case 'recent': return `${whole}. It's Done once nobody's played it for ${months(prefs.doneMonths)}.`
+    case 'done': return `${whole}, and nobody's played it for ${months(prefs.doneMonths)} or more.`
+    case 'inprogress': return `${partly}. It's Abandoned once nobody's played it for ${months(prefs.abandonedMonths)}.`
+    case 'abandoned': return `${partly}, and nobody's played it for ${months(prefs.abandonedMonths)} or more.`
     default: return null
   }
+}
+
+// The rank's parts, for the rank number's hover: each factor as how strongly
+// it says delete (0–100) and its weight.
+function scoreTitle(g, prefs) {
+  if (!g.keep) return undefined
+  const w = prefs.weights
+  const part = k => `${WEIGHT_LABELS[k]} ${Math.round((1 - g.keep[k]) * 100)}${w[k] ? ` (weight ${WEIGHT_WORD[w[k]]})` : ' (off)'}`
+  return `Scores ${Math.round(g.score * 100)} of 100, the weighted average of ${WEIGHT_KEYS.map(part).join(', ')}. The higher, the sooner it ranks.`
 }
 
 function reasonText(r) {
@@ -116,8 +152,10 @@ function reasonText(r) {
 // The picked trackers as a readout names them: one by name, several by count.
 const pickedText = picked => (picked.length === 1 ? picked[0] : `${picked.length} trackers`)
 
-function GroupRow({ g, rank, today, windowDays, picked, last }) {
-  const c = g.units.find(u => u.c.cls === g.cls)?.c || g.units[0].c
+function GroupRow({ g, rank, today, prefs, picked, last }) {
+  const windowDays = prefs.window
+  const shownUnit = g.units.find(u => u.c.cls === g.cls) || g.units[0]
+  const c = shownUnit.c
   const label = g.gate ? GATES[g.gate] : CLASSES[g.cls]?.label || g.cls
   const color = PILE_COLOR[g.pile]
   const link = g.units[0].link
@@ -139,8 +177,12 @@ function GroupRow({ g, rank, today, windowDays, picked, last }) {
   }
 
   const notes = []
-  const cn = classNote(c, service)
-  if (cn) notes.push(cn)
+  let why = classWhy(c, shownUnit, prefs)
+  // Several seasons: say which one the class is for. Held back by a gate: the
+  // label names the gate, so the sentence names the class.
+  if (why && g.units.length > 1 && shownUnit.service === 'sonarr') why = `${seasonLabel([shownUnit.season])}: ${why}`
+  if (why && g.gate) why = `${CLASSES[g.cls]?.label || g.cls}. ${why}`
+  if (why) notes.push(why)
   for (const r of g.reasons) notes.push(reasonText(r))
   if (g.held > 0) notes.push(`${formatBytes(g.held)} would stay: another link outside this title holds it.`)
   if (g.copies > 0) notes.push(`Dedupe can link ${plural(g.copies, 'copy', 'copies')} of it without deleting anything.`)
@@ -153,7 +195,7 @@ function GroupRow({ g, rank, today, windowDays, picked, last }) {
     <div data-prune-row style={{ padding: '10px 14px', borderBottom: last ? 'none' : '1px solid var(--border)', display: 'flex', flexDirection: 'column', gap: 4 }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
         {rank != null && (
-          <span style={{ ...READOUT, minWidth: 26, textAlign: 'right' }}>{rank}</span>
+          <span style={{ ...READOUT, minWidth: 26, textAlign: 'right' }} title={scoreTitle(g, prefs)}>{rank}</span>
         )}
         <span style={{ ...ITEM_TITLE, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
           title={[g.title, ...g.others].join(', ')}>
@@ -184,7 +226,7 @@ function GroupRow({ g, rank, today, windowDays, picked, last }) {
   )
 }
 
-function Pile({ title, color, meta, desc, groups, ranked, today, windowDays, picked, cut }) {
+function Pile({ title, color, meta, desc, groups, ranked, today, prefs, picked, cut }) {
   const [all, setAll] = useState(false)
   if (!groups.length) return null
   const shown = all ? groups : groups.slice(0, Math.max(SHOWN, cut ? cut.count : 0))
@@ -194,7 +236,7 @@ function Pile({ title, color, meta, desc, groups, ranked, today, windowDays, pic
       <div style={{ background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 'var(--rl)', boxShadow: 'var(--elev-1)', overflow: 'hidden' }}>
         {shown.map((g, i) => (
           <React.Fragment key={g.id}>
-            <GroupRow g={g} rank={ranked ? i + 1 : null} today={today} windowDays={windowDays}
+            <GroupRow g={g} rank={ranked ? i + 1 : null} today={today} prefs={prefs}
               picked={picked} last={i === shown.length - 1} />
             {cut && cut.count === i + 1 && i < shown.length - 1 && (
               <div style={{ padding: '6px 14px', background: tint(ACCENT, 8), borderBottom: '1px solid var(--border)', ...CAPTION, color: 'var(--text)' }}>
@@ -211,6 +253,130 @@ function Pile({ title, color, meta, desc, groups, ranked, today, windowDays, pic
   )
 }
 
+// ── The watch classes (P16) ──────────────────────────────────────────────────
+//
+// Every class in the order a movie or season is tested against them, each with
+// its rule, the numbers that set it (edited where the rule says them), how
+// much of the library is in it, and its prune priority. Then the gates, which
+// hold a title back whatever its class.
+
+const RULE = { fontSize: 'var(--font-base)', color: 'var(--text-dim)', lineHeight: 1.6 }
+// Each row is a grid of its own, so the columns are fixed widths: the last is
+// wide enough for the priority track's four options on one line, and the
+// track keeps its own width inside it.
+const COLS = '150px minmax(280px, 1fr) 120px 260px'
+
+function ClassRule({ cls, prefs, field }) {
+  // A number another row sets, said as a figure.
+  const n = (k, unit) => <span style={{ fontFamily: 'var(--mono)', fontSize: 'var(--font-sm)' }}>{plural(prefs[k], unit)}</span>
+  switch (cls) {
+    case 'unknown': return <>Plex can't place it, or the watch history couldn't be read.</>
+    case 'kept': return <>It has your keep label in Plex, or your keep tag in Sonarr or Radarr (both set in Settings).</>
+    case 'regular': return <>Finished plays spread across {field('regularGapDays', 'days')} or more, the latest within {field('regularMonths', 'months', '.')}</>
+    case 'seasonal': return <>The same film or episode finished again a year or more later, within three weeks of the same date. It lapses after two years without one.</>
+    case 'upnext': return <>Never played, and someone played an earlier season of the show in the last {field('recentDays', 'days', '.')}</>
+    case 'new': return <>Never played, and added under {n('newDays', 'day')} ago.</>
+    case 'shelf': return <>Never played, and added {field('newDays', 'days')} ago or more.</>
+    case 'recent': return <>Finished (a season: every episode), last played under {n('doneMonths', 'month')} ago.</>
+    case 'done': return <>Finished (a season: every episode), and nobody's played it for {field('doneMonths', 'months')} or more.</>
+    case 'inprogress': return <>Started and not finished, last played under {n('abandonedMonths', 'month')} ago.</>
+    case 'abandoned': return <>Started and not finished, and nobody's played it for {field('abandonedMonths', 'months')} or more.</>
+    default: return null
+  }
+}
+
+function ClassTable({ prefs, setPrefs, tally }) {
+  // A number the rule says, as a field. Punctuation that ends the sentence goes
+  // inside, or it can wrap onto a line of its own.
+  const field = (k, unit, after = '') => (
+    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, verticalAlign: 'middle' }}>
+      <NumberInput small value={prefs[k]} min={THRESHOLDS[k][1]} max={THRESHOLDS[k][2]} width={64}
+        ariaLabel={`${k} (${unit})`} onChange={v => setPrefs({ ...prefs, [k]: Math.round(v) })} />
+      <span>{unit}{after}</span>
+    </span>
+  )
+  const count = t => (
+    <span style={READOUT}>{t.n ? `${t.n.toLocaleString()} · ${formatBytes(t.bytes)}` : '0'}</span>
+  )
+  const head = { ...CAPTION, fontWeight: 600 }
+  const line = { display: 'grid', gridTemplateColumns: COLS, columnGap: 16, alignItems: 'center', padding: '6px 0', borderTop: '1px solid var(--border)' }
+  const pileColor = cls => PILE_COLOR[pileOf(prefs, cls)]
+  const gateRows = [
+    ['hnr', <>A torrent of it hasn't seeded as long as its tracker asks. Each tracker's minimum is set in Settings.</>],
+    ['seeders', <>A torrent of it has {field('lastSeeders', 'seeders')} or fewer, counting you, so deleting it could leave none. 0 turns this off.</>],
+    ['client', <>The torrent client didn't answer, so its seed time can't be checked.</>],
+  ]
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+      <div style={{ ...CAPTION, fontSize: 'var(--font-base)', maxWidth: 820 }}>
+        Each movie or season takes the first class below that fits. A class whose priority is Never is protected.
+        The others are candidates: the higher the priority, the sooner they rank, and within a class, the longer
+        nobody's played a title (or, never played, the longer it's been in the library). How much the priority
+        counts against size, upload and age is Watch history's weight in Rank by.
+      </div>
+      <div style={{ ...RULE, display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8, minHeight: 'var(--control-h)' }}>
+        <span>A play counts as finished at</span>
+        <NumberInput small value={prefs.finishedPct} min={THRESHOLDS.finishedPct[1]} max={THRESHOLDS.finishedPct[2]} width={64}
+          ariaLabel="Finished at (percent)" onChange={v => setPrefs({ ...prefs, finishedPct: Math.round(v) })} />
+        <span>% of it. Plex's own history lists finished plays only.</span>
+      </div>
+      <div style={{ overflowX: 'auto' }}>
+        <div style={{ minWidth: 860 }}>
+          <div style={{ ...line, borderTop: 'none' }}>
+            <span style={head}>Class</span>
+            <span style={head}>When</span>
+            <span style={head}>Movies and seasons</span>
+            <span style={head}>Prune priority</span>
+          </div>
+          {Object.keys(CLASSES).map(k => (
+            <div key={k} style={line}>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, ...ROW_LABEL, minWidth: 0 }}>
+                <Dot color={pileColor(k)} />{CLASSES[k].label}
+              </span>
+              <span style={RULE}><ClassRule cls={k} prefs={prefs} field={field} /></span>
+              {count(tally.classes[k])}
+              {CLASSES[k].fixed
+                ? <span style={CAPTION}>{CLASSES[k].fixed === 'unknown' ? 'Never a candidate' : 'Always protected'}</span>
+                : <span style={{ justifySelf: 'start' }}>
+                    <Segmented label={`${CLASSES[k].label} prune priority`} value={levelOf(prefs, k)}
+                      options={LEVEL_OPTIONS} onChange={v => setPrefs(withClassLevel(prefs, k, v))} />
+                  </span>}
+            </div>
+          ))}
+          <div style={{ ...line, borderTop: 'none', paddingTop: 14 }}>
+            <span style={head}>Also held back</span>
+            <span style={head}>Whatever its class, when</span>
+            <span style={head}>Titles</span>
+            <span />
+          </div>
+          {gateRows.map(([k, rule]) => (
+            <div key={k} style={line}>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, ...ROW_LABEL, minWidth: 0 }}>
+                <Dot color={PILE_COLOR.protected} />{GATES[k]}
+              </span>
+              <span style={RULE}>{rule}</span>
+              <span style={READOUT}>{tally.gates[k].toLocaleString()}</span>
+              <span style={CAPTION}>Protected</span>
+            </div>
+          ))}
+        </div>
+      </div>
+      {!classesAtDefaults(prefs) && (
+        <div><Button size="sm" onClick={() => setPrefs(withClassDefaults(prefs))}>Put the classes back to their defaults</Button></div>
+      )}
+    </div>
+  )
+}
+
+// The closed panel's one line: which classes are candidates, at what priority.
+function classSummary(prefs) {
+  const order = { high: 0, normal: 1, low: 2 }
+  const cands = CLASS_KEYS.filter(k => levelOf(prefs, k) !== 'never')
+    .sort((a, b) => order[levelOf(prefs, a)] - order[levelOf(prefs, b)])
+  if (!cands.length) return 'Every class is protected, so nothing is a candidate.'
+  return `Candidates: ${listText(cands.map(k => `${CLASSES[k].label} (${LEVEL_LABEL[levelOf(prefs, k)].toLowerCase()})`))}. Every other class is protected.`
+}
+
 // ── The page ─────────────────────────────────────────────────────────────────
 
 const SOURCE_NAME = { tautulli: 'Tautulli', plex: 'Plex' }
@@ -222,7 +388,7 @@ export default function Prune({ onNavigate }) {
   const [error, setError] = useState(null)
   const [prefs, setPrefsState] = useState(() => readPrefs(window.localStorage))
   const [filter, setFilterState] = useState(() => readFilter(window.sessionStorage))
-  const [showThresholds, setShowThresholds] = useState(false)
+  const [showClasses, setShowClasses] = useState(false)
   const [goal, setGoal] = useState('')
   const [goalUnit, setGoalUnit] = useState('TB')
   const timer = useRef(null)
@@ -266,6 +432,7 @@ export default function Prune({ onNavigate }) {
   const goalBytes = Number(goal) > 0 ? Number(goal) * GOAL_UNITS[goalUnit] : 0
   const cut = useMemo(() => goalCut(ranked, goalBytes), [ranked, goalBytes])
   const candidateBytes = ranked.reduce((s, g) => s + g.freed, 0)
+  const tally = useMemo(() => classTally(groups), [groups])
   const today = data?.today
 
   const header = (
@@ -302,12 +469,15 @@ export default function Prune({ onNavigate }) {
   const w = data?.watch
   const statusBits = []
   if (w?.ok) {
-    statusBits.push(`Plays from ${SOURCE_NAME[w.source] || w.source}`)
+    // Merged (P15): Tautulli's plays, and the views only Plex's history has.
+    const merged = (w.sources || []).length > 1
+    statusBits.push(`Plays from ${(w.sources || [w.source]).map(s => SOURCE_NAME[s] || s).join(' and ')}`)
     statusBits.push(w.viewers === 'all' ? "everyone's counted" : `${plural(w.viewers, 'viewer')} counted`)
     if (w.movies_placed != null) statusBits.push(`${plural(w.movies_placed, 'movie')} and ${plural(w.shows_placed, 'show')} found in Plex`)
-    statusBits.push(`${plural(w.joined, 'play')} matched to a title`)
+    statusBits.push(`${plural(w.joined, 'play')} matched to a title${merged && w.joined_plex ? `, ${w.joined_plex.toLocaleString()} only in Plex's history` : ''}`)
     if (w.unjoined) statusBits.push(`${plural(w.unjoined, 'play')} of things Plex no longer lists`)
-    if (w.source === 'plex') statusBits.push('finished plays only (Tautulli adds how far each got)')
+    if (w.plex_unmatched) statusBits.push(`${plural(w.plex_unmatched, 'play')} in Plex's history counted though their account couldn't be matched to one of Tautulli's`)
+    if (!merged) statusBits.push('finished plays only (Tautulli adds how far each got)')
   }
   if (data?.uploads?.first_day) statusBits.push(`upload measured since ${dayText(Math.floor(Date.parse(data.uploads.first_day + 'T00:00:00Z') / 86400000), today)}`)
   const trackers = data?.trackers || []
@@ -349,7 +519,7 @@ export default function Prune({ onNavigate }) {
           )}
           {w?.picks_ignored > 0 && (
             <WorkflowWarning>
-              {plural(w.picks_ignored, 'viewer')} picked in Settings came from {w.source === 'tautulli' ? 'Plex' : 'Tautulli'}, which no longer supplies the plays. Pick again in Settings. Until then, everyone's plays count.
+              {plural(w.picks_ignored, 'viewer')} picked in Settings {w.picks_ignored === 1 ? 'is a' : 'are'} {w.source === 'tautulli' ? 'Plex' : 'Tautulli'} {w.picks_ignored === 1 ? 'account' : 'accounts'}, and the accounts are {w.source === 'tautulli' ? "Tautulli's while it's set up" : "Plex's without Tautulli"}. Pick again in Settings. Until then, everyone's plays count.
             </WorkflowWarning>
           )}
           {data.torrents && !data.torrents.ok && (
@@ -373,7 +543,7 @@ export default function Prune({ onNavigate }) {
           </div>
 
           <div style={{ background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 'var(--rl)', boxShadow: 'var(--elev-1)', padding: 18, display: 'flex', flexDirection: 'column', gap: 12 }}>
-            <Row label="Rank by">
+            <Row label="Rank by" hint={prefs.preset !== 'custom' ? weightsText(prefs.weights) : null}>
               <Segmented size="lg" label="Rank by" value={prefs.preset}
                 options={[...Object.entries(PRESETS).map(([v, p]) => ({ value: v, label: p.label })), { value: 'custom', label: 'Custom' }]}
                 onChange={v => setPrefs(withPreset(prefs, v))} />
@@ -411,19 +581,11 @@ export default function Prune({ onNavigate }) {
               <Segmented size="lg" mono label="Goal unit" value={goalUnit}
                 options={Object.keys(GOAL_UNITS).map(u => ({ value: u, label: u }))} onChange={setGoalUnit} />
             </Row>
-            <Disclosure open={showThresholds} onClick={() => setShowThresholds(o => !o)}>Thresholds</Disclosure>
-            {showThresholds && Object.keys(THRESHOLDS).map(k => {
-              const [label, unit, hint] = THRESHOLD_LABELS[k]
-              const [, lo, hi] = THRESHOLDS[k]
-              return (
-                <Row key={k} label={label} hint={hint}>
-                  {unit === '≤' && <span style={READOUT}>≤</span>}
-                  <NumberInput value={prefs[k]} min={lo} max={hi} ariaLabel={label}
-                    onChange={v => setPrefs({ ...prefs, [k]: Math.round(v) })} />
-                  {unit !== '≤' && <span style={CAPTION}>{unit}</span>}
-                </Row>
-              )
-            })}
+            <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+              <Disclosure open={showClasses} onClick={() => setShowClasses(o => !o)}>Watch classes</Disclosure>
+              {!showClasses && <span style={CAPTION}>{classSummary(prefs)}</span>}
+            </div>
+            {showClasses && <ClassTable prefs={prefs} setPrefs={setPrefs} tally={tally} />}
           </div>
 
           {cut && (
@@ -450,13 +612,13 @@ export default function Prune({ onNavigate }) {
             <EmptyState title="Nothing to list" sub="No title Sonarr or Radarr holds was found in the last scan." />
           ))}
 
-          <Pile title="Candidates" color={ACCENT} groups={ranked} ranked today={today} windowDays={prefs.window}
+          <Pile title="Candidates" color={ACCENT} groups={ranked} ranked today={today} prefs={prefs}
             picked={picked} meta={`${ranked.length.toLocaleString()} · ${formatBytes(candidateBytes)}`} cut={cut}
             desc="Ranked by how little each is watched and earning, weighted as above. Nothing is selected, and nothing here deletes." />
-          <Pile title="Protected" color="var(--green)" groups={guarded} today={today} windowDays={prefs.window}
+          <Pile title="Protected" color="var(--green)" groups={guarded} today={today} prefs={prefs}
             picked={picked} meta={guarded.length.toLocaleString()}
             desc="Watched, kept, new, or still owed seed time. Each says why." />
-          <Pile title="Unknown" color="var(--text-dim)" groups={unknown} today={today} windowDays={prefs.window}
+          <Pile title="Unknown" color="var(--text-dim)" groups={unknown} today={today} prefs={prefs}
             picked={picked} meta={unknown.length.toLocaleString()}
             desc={w?.ok === false
               ? "The watch history couldn't be read, so nobody's plays can be. An unknown title is never a candidate."

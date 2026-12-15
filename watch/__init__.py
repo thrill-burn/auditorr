@@ -1,18 +1,23 @@
 """Who watched what, for Prune (PRUNE §2 decision 1, P1, P6, P12).
 
 A dispatcher like `sources/`: the page asks here, and a backend answers. Plex
-says what's in the library (each movie's files, each show's folders, labels);
-the plays come from Tautulli when it's configured, else from Plex's own history
-(completed views only). Jellyfin or Emby would be another pair of backends.
+says what's in the library (each movie's files, each show's folders, labels).
+The plays are Plex's own history (completed views only), and with Tautulli
+configured Tautulli's too, merged (P15): Tautulli says how far each play got,
+and Plex has the views Tautulli missed (while it was down, before it was
+installed, under a show key Plex has since replaced). Jellyfin or Emby would be
+another pair of backends.
 
-**A play** is `{kind, key, show, season, episode, at, pct, user}`: `kind`
+**A play** is `{kind, key, show, season, episode, at, pct, user, src}`: `kind`
 `'movie'` or `'episode'`, `key` the item's rating key, `show` an episode's
 show's rating key, `season`/`episode` its indexes, `at` epoch seconds, `pct`
-0–100, `user` the history source's account id.
+0–100, `user` its source's account id, `src` `'tautulli'` or `'plex'`. A
+Tautulli play also has `until`, when it last stopped (or None).
 
 **Viewers** (`PRUNE_WATCH_USERS`) are account ids prefixed by their source,
 `t:` Tautulli's (plex.tv's ids) and `p:` Plex's own (the server's, the owner
-is 1): the two number one person differently. A pick from the other source is
+is 1): the two number one person differently. The accounts listed are
+Tautulli's when it's configured, else Plex's. A pick from the other source is
 ignored and said so, never read as nobody. None means everyone. Account names
 and ids are personal: never logged, never in the debug report.
 """
@@ -71,18 +76,121 @@ def viewer_filter(cfg):
     return mine, ignored
 
 
-def plays(cfg, progress=None):
-    """`(source, [play], counted_viewers)`: every play by a counted viewer.
+# How far outside a Tautulli play's start and stop Plex's record of the same
+# viewing can fall. Plex records a view when playback passes its watched mark,
+# which is inside the session; the hour is slack, not a guess at the gap.
+MATCH_SLACK = 3600
+# A Tautulli play with no stop time is taken to have run this long.
+NO_STOP_SPAN = 6 * 3600
 
-    `counted_viewers` is `'all'`, or how many picked accounts count.
+
+def _item(p):
+    """What a play is of, as both sources spell it: a movie by its key, an
+    episode by its show's key and its season and episode (an episode's own key
+    changes when its file is replaced; its place in the show doesn't)."""
+    if p['kind'] == 'movie':
+        return ('m', p['key']) if p['key'] else None
+    if p['show'] and p['season'] is not None and p['episode'] is not None:
+        return ('e', p['show'], p['season'], p['episode'])
+    return ('k', p['key']) if p['key'] else None
+
+
+def merge_plays(taut, plex):
+    """Tautulli's plays and Plex's views as one history (P15).
+
+    Returns `(rows, added, viewer_of)`. `rows` is every Tautulli play, and
+    `added` the Plex views Tautulli has no play for. A Plex view of the same
+    item inside a Tautulli play's start and stop (`MATCH_SLACK` either side) is
+    that play: it's dropped, one view to one play, and the play reads finished,
+    since Plex only records a view once it counts it watched (Tautulli's
+    percentage can stop short of the page's 85%, at credits). Anything else
+    Plex has is added: a view while Tautulli was down, before it was installed,
+    or of a show Plex has since given a new key, whose Tautulli plays then name
+    one it no longer lists.
+
+    `viewer_of` maps a Plex account id to a Tautulli one, learned from the views
+    both recorded, since the two number one person differently: by a majority
+    of the matches where only one Tautulli play could be the view, so two
+    people watching together teach nothing.
+    """
+    by_item = {}
+    for i, t in enumerate(taut):
+        k = _item(t)
+        if k is not None:
+            by_item.setdefault(k, []).append(i)
+    used = set()
+    votes = {}
+    added = []
+    for p in plex:
+        k = _item(p)
+        cands = []
+        for i in by_item.get(k, ()) if k is not None else ():
+            t = taut[i]
+            end = t.get('until') or 0
+            if end < t['at']:
+                end = t['at'] + NO_STOP_SPAN
+            if t['at'] - MATCH_SLACK <= p['at'] <= end + MATCH_SLACK:
+                cands.append(i)
+        free = [i for i in cands if i not in used]
+        if not free:
+            added.append(p)
+            continue
+        i = min(free, key=lambda j: abs(taut[j]['at'] - p['at']))
+        used.add(i)
+        if len(cands) == 1 and p['user'] and taut[i]['user']:
+            mine = votes.setdefault(p['user'], {})
+            mine[taut[i]['user']] = mine.get(taut[i]['user'], 0) + 1
+    rows = [dict(t, pct=100) if i in used and t['pct'] < 100 else t for i, t in enumerate(taut)]
+    viewer_of = {}
+    for puser, tally in votes.items():
+        tuser, n = max(tally.items(), key=lambda kv: kv[1])
+        if 2 * n > sum(tally.values()):
+            viewer_of[puser] = tuser
+    return rows, added, viewer_of
+
+
+def plays(cfg, progress=None, plex_progress=None):
+    """Every play by a counted viewer, as `{'sources', 'plays', 'viewers',
+    'plex_only', 'plex_unmatched'}`.
+
+    `sources` is `['plex']`, or `['tautulli', 'plex']` merged (`merge_plays`).
+    `viewers` is `'all'`, or how many picked accounts count. `plex_only` is how
+    many of the plays only Plex had; `plex_unmatched` how many of those are
+    counted though their account couldn't be matched to a Tautulli one while
+    accounts are picked: counted, because leaving a play out reads a title
+    as less watched, which is the direction that deletes.
+
+    **Both must answer.** Without Tautulli a play stopped part way is missing,
+    and a show someone has started reads as never watched; without Plex the
+    views Tautulli missed are. Either raises (`WatchError`), and the page reads
+    every unit Unknown (P1).
     """
     src = history_source(cfg)
-    rows = _tautulli.history(cfg, progress=progress) if src == 'tautulli' \
-        else _plex.history(cfg, progress=progress)
     allowed, _ignored = viewer_filter(cfg)
+    viewers = 'all' if allowed is None else len(allowed)
+    if src == 'plex':
+        rows = _plex.history(cfg, progress=progress)
+        if allowed is not None:
+            rows = [r for r in rows if r['user'] in allowed]
+        return {'sources': ['plex'], 'plays': rows, 'viewers': viewers,
+                'plex_only': 0, 'plex_unmatched': 0}
+    taut = _tautulli.history(cfg, progress=progress)
+    plex = _plex.history(cfg, progress=plex_progress)
+    rows, added, viewer_of = merge_plays(taut, plex)
+    unmatched = 0
     if allowed is not None:
         rows = [r for r in rows if r['user'] in allowed]
-    return src, rows, ('all' if allowed is None else len(allowed))
+        kept = []
+        for p in added:
+            who = viewer_of.get(p['user'])
+            if who is None:
+                unmatched += 1
+                kept.append(p)
+            elif who in allowed:
+                kept.append(p)
+        added = kept
+    return {'sources': ['tautulli', 'plex'], 'plays': rows + added, 'viewers': viewers,
+            'plex_only': len(added), 'plex_unmatched': unmatched}
 
 
 def library(cfg, progress=None, folders_progress=None):

@@ -733,8 +733,10 @@ def join_watch(cfg, row, titles, tag_labels, library, plays, local_path):
 
     Returns `(per_unit, counts)`: per unit `{'in_plex', 'kept', 'plays'}`, with
     `kept` `'label'`, `'tag'` or None and each play `[epoch day, pct,
-    episode]`; counts `{'plays', 'joined', 'elsewhere', 'unjoined',
-    'movies_placed', 'shows_placed', 'shows_no_folder'}`, where `elsewhere` is
+    episode]`; counts `{'plays', 'joined', 'joined_plex', 'elsewhere', 'unjoined',
+    'movies_placed', 'shows_placed', 'shows_no_folder'}`, where `joined_plex`
+    is the joined plays from Plex's history (merged beside Tautulli's, the ones
+    only Plex had, P15), `elsewhere` is
     a play of something Plex has that isn't a unit on disk (no arr holds it,
     or its season has no files) and `unjoined` one whose item Plex no longer
     lists (re-matched or deleted). `*_placed` are Plex's items found on disk
@@ -805,8 +807,8 @@ def join_watch(cfg, row, titles, tag_labels, library, plays, local_path):
             if has_label(s) and per[i]['kept'] is None:
                 per[i]['kept'] = 'label'
 
-    counts = {'plays': len(plays or ()), 'joined': 0, 'elsewhere': 0, 'unjoined': 0,
-              'movies_placed': len(movie_unit), 'shows_placed': len(show_series),
+    counts = {'plays': len(plays or ()), 'joined': 0, 'joined_plex': 0, 'elsewhere': 0,
+              'unjoined': 0, 'movies_placed': len(movie_unit), 'shows_placed': len(show_series),
               'shows_no_folder': no_folder}
     for p in plays or ():
         if p['kind'] == 'movie':
@@ -827,6 +829,8 @@ def join_watch(cfg, row, titles, tag_labels, library, plays, local_path):
             ep = p['episode']
         per[i]['plays'].append([p['at'] // 86400, p['pct'], ep])
         counts['joined'] += 1
+        if p.get('src') == 'plex':
+            counts['joined_plex'] += 1
     for u in per:
         u['plays'].sort()
     return per, counts

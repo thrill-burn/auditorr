@@ -1058,9 +1058,10 @@ through your torrent client; search and grab happen through Sonarr/Radarr.
 **Which titles are safest to delete when the disk fills.** Prune lists the
 movies and seasons that take the most space for the least use: not watched by
 the people you count, not earning upload on the trackers you pick, and past
-every tracker's minimum seed time. It reads plays from Plex, and from Tautulli
-if you use it, so it needs a [Media Server](configuration.md#media-server-prune)
-set up in Settings. It's off until then.
+every tracker's minimum seed time. It reads plays from Plex's history, and
+from Tautulli's too if you use it, merged, so it needs a
+[Media Server](configuration.md#media-server-prune) set up in Settings. It's
+off until then.
 
 **This first version only lists.** Nothing on the page deletes yet: check its
 ranking against what you know of your library first.
@@ -1078,9 +1079,14 @@ said under the row.
 
 ### The three piles
 
-- **Candidates**, ranked. Each says why it's here: *Done* (finished, not
-  played again in 6 months), *Abandoned* (started, not finished, untouched for
-  3 months) or *Shelf* (never played, added over 60 days ago).
+Every movie and season gets a watch class, and the class decides its pile.
+These are the defaults; [Watch classes](#watch-classes) changes them.
+
+- **Candidates**, ranked. Each says why it's here, in a sentence under it
+  (*Played to 28%, short of the 85% that counts as finished, and nobody's
+  played it for 3 months or more*): *Abandoned* (started, not finished,
+  untouched for 3 months), *Done* (finished, not played again in 6 months) or
+  *Shelf* (never played, added over 60 days ago).
 - **Protected**, each with its reason, never ranked:
   - *Kept*: a Plex label or a Sonarr/Radarr tag you chose (`keep` by default).
   - *Regular*: finished plays spread over weeks, the latest in the last 6
@@ -1094,8 +1100,8 @@ said under the row.
   - *Seed time owed*: a tracker's minimum seed time, set per tracker in
     Settings, isn't met yet.
   - *Last seeders*: two seeders or fewer, counting you, so deleting it could
-    leave the torrent with no seeders at all. *Thresholds* changes the number,
-    and 0 turns it off.
+    leave the torrent with no seeders at all. *Watch classes* changes the
+    number, and 0 turns it off.
 - **Unknown**: Plex couldn't place the title, or the watch history couldn't
   be read. A title Prune can't read plays for is **never** a candidate:
   "couldn't tell" is not "never watched". A movie is placed by its files, and
@@ -1103,7 +1109,8 @@ said under the row.
   If a title you know is in Plex lands here, check the Plex paths in Settings;
   the *Test* button there lists each Plex library folder and whether auditorr
   can see it. The line at the top of the page says how many movies and shows
-  were found in Plex.
+  were found in Plex, how many plays matched a title (and how many of those
+  only Plex's history had), and how many name something Plex no longer lists.
 
 ### Ranking
 
@@ -1139,9 +1146,37 @@ uploaded nothing on the picked trackers in the window (a title not seeded
 there at all included), *Some upload* the rest. A title whose torrent the
 client couldn't be asked about is in neither, since its upload isn't known.
 
+Hover a row's rank for its score and how each of the four made it up.
+
 **Goal**: type how much space you need, and a line in the ranking marks where
-the titles above it reach it. Nothing is selected for you. *Thresholds* holds
-the day and month counts the piles use.
+the titles above it reach it. Nothing is selected for you.
+
+### Watch classes
+
+*Watch classes*, under the ranking controls, lists every class in the order a
+title is tested against them (it takes the first that fits), with its rule,
+how many movies and seasons are in it now, and its **prune priority**:
+
+- **Never** keeps the class protected.
+- **Low**, **Normal** and **High** make it a candidate. A higher priority
+  ranks sooner, and within a class, the longer nobody's played a title (or,
+  never played, the longer it's been in the library), the sooner it ranks.
+  How much the priority counts against size, upload and age is *Watch
+  history*'s weight in *Rank by*.
+
+By default *Abandoned* is High, *Done* and *Shelf* Normal, and the rest Never.
+If what you'd delete first is a show nobody started, set *Shelf* to High; if
+nobody in your house rewatches anything, *Regular* can be a candidate too.
+*Unknown* and *Kept* take no priority: a title Prune can't read is never a
+candidate, and *keep* is yours.
+
+Each rule's numbers are set where the rule says them: how many months make a
+title *Done* or *Abandoned*, how long a title is *New*, the span that makes a
+show *Regular*. **A play counts as finished at 85%** of it by default (it's
+Tautulli's own default); Plex's history only lists plays it counted as
+watched. Under the classes, *Also held back* lists the three things that
+protect a title whatever its class, with how many each holds.
+*Put the classes back to their defaults* undoes every change here.
 
 Your ranking choices are kept in your browser. The trackers picked and *Show*
 are kept only until you close the tab, so a filter left from last week never

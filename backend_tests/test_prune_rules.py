@@ -152,7 +152,30 @@ const busyMs = Date.now() - t0
 const thrower = { getItem() { throw new Error('blocked') }, setItem() { throw new Error('blocked') } }
 const store = { v: null, getItem() { return this.v }, setItem(k, v) { this.v = v } }
 R.writePrefs(store, R.withWeight(prefs, 'yield', 0))
+// P16: each class's prune priority. Watch history alone, so only it ranks.
+const shelfNever = R.withClassLevel(prefs, 'shelf', 'never')
+const watchOnly = ['size', 'yield', 'age'].reduce((p, k) => R.withWeight(p, k, 0), prefs)
+const doneFirst = R.withClassLevel(R.withClassLevel(watchOnly, 'done', 'high'), 'abandoned', 'low')
+const p16 = {
+  shelfNever: R.buildGroups(payload, shelfNever).map(g => [g.id, g.pile, g.cls]),
+  recentHigh: R.buildGroups(payload, R.withClassLevel(prefs, 'recent', 'high')).map(g => [g.id, g.pile, g.cls]),
+  rankWatch: rank(watchOnly),
+  rankDoneFirst: rank(doneFirst),
+  refused: [R.withClassLevel(prefs, 'kept', 'high') === prefs, R.withClassLevel(prefs, 'done', 'soon') === prefs,
+            R.pileOf({ classes: { kept: 'high', unknown: 'high' } }, 'kept'),
+            R.pileOf({ classes: { kept: 'high', unknown: 'high' } }, 'unknown')],
+  finished30: R.classifyUnit(payload.units[10], { ...ctx, prefs: { ...prefs, finishedPct: 30 } }),
+  tally: R.classTally(groups),
+  defaults: [R.classesAtDefaults(prefs), R.classesAtDefaults(shelfNever),
+             R.classesAtDefaults({ ...prefs, newDays: 9 }),
+             R.classesAtDefaults(R.withClassDefaults({ ...shelfNever, newDays: 9 })),
+             R.withClassDefaults({ ...watchOnly, newDays: 9 }).weights],
+  norm: R.normalizePrefs({ version: 1, preset: 'watched', finishedPct: 120,
+                           classes: { shelf: 'never', done: 'bogus', kept: 'high', unknown: 'high' } }),
+  normOld: R.normalizePrefs({ version: 1, preset: 'space', newDays: 30 }),
+}
 console.log(JSON.stringify({
+  p16,
   classes: payload.units.map(u => R.classifyUnit(u, ctx)),
   groups: groups.map(strip),
   ranked: R.rankCandidates(groups).map(g => g.id),
@@ -367,6 +390,65 @@ class PruneRulesTests(unittest.TestCase):
         self.assertEqual(stored['preset'], 'custom')
         self.assertEqual(stored['weights']['yield'], 0)
         self.assertEqual(self.got['wrote'], 'ok')
+
+    # ── P16: each class's prune priority ────────────────────────────────────
+
+    def test_a_class_set_to_never_is_protected_and_shows_as_that_class(self):
+        got = {gid: (pile, cls) for gid, pile, cls in self.got['p16']['shelfNever']}
+        self.assertEqual({gid for gid, (pile, _) in got.items() if pile == 'candidate'}, {8, 9})
+        self.assertEqual(got[10], ('protected', 'shelf'))
+        self.assertEqual(got[13], ('protected', 'shelf'), 'its done season goes with the shelf one it shares a torrent with')
+
+    def test_a_protected_class_given_a_priority_is_a_candidate(self):
+        got = {gid: (pile, cls) for gid, pile, cls in self.got['p16']['recentHigh']}
+        self.assertEqual(got[5], ('candidate', 'recent'))
+        self.assertEqual(self.g[5]['pile'], 'protected', 'Watched recently is protected by default')
+
+    def test_the_priority_ranks_first_and_idle_time_within_it(self):
+        """By watch history alone: Abandoned (High) leads and Done (Normal) idle
+        400 days trails the Shelf titles idle 900. Done High and Abandoned Low
+        turn that round."""
+        self.assertEqual(self.got['p16']['rankWatch'], [9, 10, 16, 13, 8])
+        self.assertEqual(self.got['p16']['rankDoneFirst'], [8, 10, 16, 13, 9])
+
+    def test_kept_and_unknown_take_no_priority(self):
+        same_k, same_bad, kept, unknown = self.got['p16']['refused']
+        self.assertTrue(same_k and same_bad)
+        self.assertEqual((kept, unknown), ('protected', 'unknown'))
+
+    def test_finished_is_the_share_the_user_sets(self):
+        c = self.got['p16']['finished30']
+        self.assertEqual((c['cls'], c['finished'], c['of'], c['best']), ('done', 1, 1, 30))
+        self.assertEqual(self.got['classes'][10]['cls'], 'abandoned', 'at the default 85%')
+
+    def test_a_row_knows_why_it_is_in_its_class(self):
+        cs = self.got['classes']
+        self.assertEqual((cs[10]['finished'], cs[10]['of'], cs[10]['best']), (0, 1, 30))
+        self.assertEqual((cs[17]['finished'], cs[17]['of'], cs[17]['best']), (0, 3, 50))
+        self.assertEqual((cs[14]['finished'], cs[14]['of']), (3, 3))
+        self.assertEqual(cs[3]['span'], 80)
+
+    def test_the_tally_counts_movies_and_seasons_and_what_each_gate_holds(self):
+        t = self.got['p16']['tally']
+        self.assertEqual(t['classes']['shelf']['n'], 5)
+        self.assertEqual(t['classes']['done'], {'n': 3, 'bytes': 50 * GB})
+        self.assertEqual(sum(c['n'] for c in t['classes'].values()), len(UNITS))
+        self.assertEqual(t['gates'], {'client': 0, 'hnr': 1, 'seeders': 1})
+
+    def test_the_classes_go_back_to_their_defaults_and_leave_the_ranking_alone(self):
+        at, changed, threshold, back, weights = self.got['p16']['defaults']
+        self.assertEqual((at, changed, threshold, back), (True, False, False, True))
+        self.assertEqual(weights, {'size': 0, 'watch': 3, 'yield': 0, 'age': 0})
+
+    def test_stored_classes_fall_back_one_at_a_time(self):
+        n = self.got['p16']['norm']
+        self.assertEqual(n['classes']['shelf'], 'never')
+        self.assertEqual(n['classes']['done'], 'normal')
+        self.assertNotIn('kept', n['classes'])
+        self.assertEqual(n['finishedPct'], 85)
+        old = self.got['p16']['normOld']
+        self.assertEqual((old['preset'], old['newDays']), ('space', 30), 'prefs from before P16 still read')
+        self.assertEqual(old['classes']['abandoned'], 'high')
 
     def test_labels(self):
         self.assertEqual(self.got['seasons'], ['S01–S03', 'Specials, S01–S02, S05', 'S03', ''])

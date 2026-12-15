@@ -336,10 +336,11 @@ function Card({ id, title, children }) {
   )
 }
 
-// Prune's media server (PRUNE §2): Plex says what's in the library, and Tautulli
-// (or Plex's own history) who watched it. The viewers are picked from the
-// history source's own accounts, and ids carry its prefix (`t:`/`p:`), since
-// the two number one person differently. Names are shown here and nowhere else.
+// Prune's media server (PRUNE §2): Plex says what's in the library, and its own
+// history and Tautulli's (merged, P15) who watched it. The viewers are picked
+// from Tautulli's accounts when it's set up, else Plex's, and ids carry the
+// prefix (`t:`/`p:`), since the two number one person differently. Names are
+// shown here and nowhere else.
 function MediaServerSection({ conf, set, update, trackers, formGrid }) {
   const [test, setTest] = useState(null)
   const [accounts, setAccounts] = useState(null)
@@ -375,7 +376,7 @@ function MediaServerSection({ conf, set, update, trackers, formGrid }) {
   return (
     <>
       <p style={{ ...caption, marginBottom: 18 }}>
-        Prune reads who watched what from Plex, and from Tautulli when it's set up (Tautulli also says how far each play got).
+        Prune reads who watched what from Plex's history, and from Tautulli's when it's set up: Tautulli says how far each play got, and Plex has the plays Tautulli missed.
         Prune is on once Plex has an address and a token, and its list comes from the next scan.
       </p>
       <div style={formGrid}>

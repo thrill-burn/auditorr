@@ -181,9 +181,12 @@ a split library behind a proxy links correctly per instance.
 ## Media Server (Prune)
 
 [Prune](workflows.md#prune) needs to know who watched what. Plex says which
-movies and shows it has and where their files are; Tautulli, if you use it,
-adds every play with how far it got. Prune is off until Plex has an address and
-a token, and its list comes from the next scan after that.
+movies and shows it has, where their files are, and every play it counted as
+finished; Tautulli, if you use it, adds every play with how far it got. With
+both, Prune reads both and merges them, so a play either one recorded counts
+once, including plays from while Tautulli wasn't running. Prune is off until
+Plex has an address and a token, and its list comes from the next scan after
+that.
 
 | Setting | Meaning |
 | --- | --- |
@@ -191,7 +194,7 @@ a token, and its list comes from the next scan after that.
 | **Plex Token** | Plex's `X-Plex-Token`. Plex's support article *Finding an authentication token* shows where it is. |
 | **Plex Media Path** | Your library folder as Plex sees it, if it differs from auditorr's (Plex in its own container, say). |
 | **Auditorr Media Path** | The same folder inside auditorr. Blank means the Media Path. |
-| **Tautulli URL / API Key** | Optional. Without Tautulli, plays come from Plex's own history, which records finished plays only, so *Abandoned* and *In progress* can't be told apart from never played. The key is under Settings → Web Interface in Tautulli. |
+| **Tautulli URL / API Key** | Optional. Without Tautulli, plays come from Plex's own history alone, which records finished plays only, so *Abandoned* and *In progress* can't be told apart from never played. With it, Prune reads both, and needs both to answer. The key is under Settings → Web Interface in Tautulli. |
 | **Keep Label in Plex / Keep Tag in Sonarr/Radarr** | A title with this Plex label or arr tag is never a candidate. `keep` by default. |
 
 **Test Plex and Tautulli** checks both, and lists each Plex library folder
@@ -203,7 +206,10 @@ would read *Unknown* on the Prune page.
 and tick the people whose watching should keep a title, leaving out a guest or
 an account that only samples things. Until you tick someone, everyone's plays
 count. The accounts come from Tautulli when it's set up, and from Plex
-otherwise; if you switch between them, pick again. Account names are shown on
+otherwise; if you switch between them, pick again. Plex numbers accounts its
+own way, so a play only Plex recorded is matched to a Tautulli account through
+the plays both recorded; one whose account can't be matched still counts, and
+the Prune page says how many. Account names are shown on
 this card and nowhere else, and never go into the debug report.
 
 **Seed-time minimums.** Each tracker from your last scan, with **Seed at least

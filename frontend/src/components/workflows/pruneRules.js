@@ -10,7 +10,7 @@
 // unit in it is, and nothing gates it. "Couldn't ask" is never "never watched"
 // (P1): a unit Plex doesn't place is Unknown, and so is its group.
 
-export const FINISHED_PCT = 85            // Tautulli's default "watched" percent
+export const FINISHED_PCT = 85            // Tautulli's default "watched" percent, the default
 export const WINDOWS = [7, 30, 90, 180, 365]
 export const PREFS_KEY = 'auditorr_prune_prefs'
 export const PREFS_VERSION = 1
@@ -27,6 +27,7 @@ export const WEIGHT_KEYS = ['size', 'watch', 'yield', 'age']
 
 // Each threshold: [default, min, max].
 export const THRESHOLDS = {
+  finishedPct:     [FINISHED_PCT, 50, 100],
   newDays:         [60, 0, 3650],
   recentDays:      [30, 1, 365],
   doneMonths:      [6, 0, 120],
@@ -36,26 +37,57 @@ export const THRESHOLDS = {
   lastSeeders:     [2, 0, 50],
 }
 
+// Every watch class (§4), in the order `classifyUnit` tries them: a movie or
+// season takes the first that fits. `level` is its prune priority unless the
+// user picks another (P16): `never` keeps it protected, and `low`, `normal`
+// and `high` make it a candidate, ranked sooner the higher. `fixed` classes
+// take none: Unknown is never a candidate ("couldn't ask" is never "never
+// watched", P1), and Kept is the user's own keep label or tag.
+export const CLASSES = {
+  unknown:    { label: 'Unknown',          fixed: 'unknown' },
+  kept:       { label: 'Kept',             fixed: 'protected' },
+  regular:    { label: 'Regular',          level: 'never' },
+  seasonal:   { label: 'Seasonal',         level: 'never' },
+  upnext:     { label: 'Up next',          level: 'never' },
+  new:        { label: 'New',              level: 'never' },
+  shelf:      { label: 'Shelf',            level: 'normal' },
+  recent:     { label: 'Watched recently', level: 'never' },
+  done:       { label: 'Done',             level: 'normal' },
+  inprogress: { label: 'In progress',      level: 'never' },
+  abandoned:  { label: 'Abandoned',        level: 'high' },
+}
+export const LEVELS = ['never', 'low', 'normal', 'high']
+export const CLASS_KEYS = Object.keys(CLASSES).filter(k => !CLASSES[k].fixed)
+// A candidate's watch history says keep it this much (0–1), at most: High is
+// the band 0–0.3, Normal 0.3–0.6, Low 0.6–0.9, so the priority decides first.
+// Within the band it falls with how long nobody's played it (or, never played,
+// how long it's been in the library), over `STALE_DAYS`.
+const LEVEL_TOP = { low: 0.9, normal: 0.6, high: 0.3 }
+const LEVEL_BAND = 0.3
+export const STALE_DAYS = 730
+
 export const DEFAULT_PREFS = {
   version: PREFS_VERSION,
   preset: 'watched',
   weights: { ...PRESETS.watched.weights },
   window: 90,
   ...Object.fromEntries(Object.entries(THRESHOLDS).map(([k, [d]]) => [k, d])),
+  classes: Object.fromEntries(CLASS_KEYS.map(k => [k, CLASSES[k].level])),
 }
 
-export const CLASSES = {
-  unknown:    { label: 'Unknown',          pile: 'unknown' },
-  kept:       { label: 'Kept',             pile: 'protected' },
-  seasonal:   { label: 'Seasonal',         pile: 'protected' },
-  regular:    { label: 'Regular',          pile: 'protected' },
-  inprogress: { label: 'In progress',      pile: 'protected' },
-  recent:     { label: 'Watched recently', pile: 'protected' },
-  upnext:     { label: 'Up next',          pile: 'protected' },
-  new:        { label: 'New',              pile: 'protected' },
-  done:       { label: 'Done',             pile: 'candidate' },
-  abandoned:  { label: 'Abandoned',        pile: 'candidate' },
-  shelf:      { label: 'Shelf',            pile: 'candidate' },
+// A class's prune priority under `prefs`, or its fixed pile.
+export function levelOf(prefs, cls) {
+  const c = CLASSES[cls]
+  if (!c) return 'never'
+  if (c.fixed) return c.fixed === 'unknown' ? 'unknown' : 'never'
+  const v = prefs?.classes?.[cls]
+  return LEVELS.includes(v) ? v : c.level
+}
+
+// The pile a unit's class puts it in: 'unknown', 'protected' or 'candidate'.
+export function pileOf(prefs, cls) {
+  const l = levelOf(prefs, cls)
+  return l === 'unknown' ? 'unknown' : l === 'never' ? 'protected' : 'candidate'
 }
 
 // What holds a group back when none of its titles is protected (`gate`).
@@ -82,12 +114,18 @@ function maxDay(plays) {
 
 // A stored value that doesn't fit falls back to its default, one key at a time.
 export function normalizePrefs(raw) {
-  const p = { ...DEFAULT_PREFS, weights: { ...DEFAULT_PREFS.weights } }
+  const p = { ...DEFAULT_PREFS, weights: { ...DEFAULT_PREFS.weights }, classes: { ...DEFAULT_PREFS.classes } }
   if (!raw || typeof raw !== 'object' || raw.version !== PREFS_VERSION) return p
   if (raw.preset === 'custom' || PRESETS[raw.preset]) p.preset = raw.preset
   if (WINDOWS.includes(raw.window)) p.window = raw.window
   for (const [k, [, lo, hi]] of Object.entries(THRESHOLDS)) {
     if (isInt(raw[k]) && raw[k] >= lo && raw[k] <= hi) p[k] = Math.round(raw[k])
+  }
+  // Prefs stored before P16 have no classes: each takes its default.
+  if (raw.classes && typeof raw.classes === 'object') {
+    for (const k of CLASS_KEYS) {
+      if (LEVELS.includes(raw.classes[k])) p.classes[k] = raw.classes[k]
+    }
   }
   if (p.preset === 'custom' && raw.weights && typeof raw.weights === 'object') {
     for (const k of WEIGHT_KEYS) {
@@ -124,6 +162,25 @@ export function withPreset(prefs, preset) {
 
 export function withWeight(prefs, key, value) {
   return { ...prefs, preset: 'custom', weights: { ...prefs.weights, [key]: value } }
+}
+
+export function withClassLevel(prefs, cls, level) {
+  if (!CLASS_KEYS.includes(cls) || !LEVELS.includes(level)) return prefs
+  return { ...prefs, classes: { ...DEFAULT_PREFS.classes, ...prefs.classes, [cls]: level } }
+}
+
+// Whether the watch classes (their priorities and every threshold) are the
+// defaults, and the prefs with them put back. Rank by, the window and the
+// weights are left as they are.
+export function classesAtDefaults(prefs) {
+  return CLASS_KEYS.every(k => levelOf(prefs, k) === CLASSES[k].level)
+    && Object.entries(THRESHOLDS).every(([k, [d]]) => prefs[k] === d)
+}
+
+export function withClassDefaults(prefs) {
+  const p = { ...prefs, classes: { ...DEFAULT_PREFS.classes } }
+  for (const [k, [d]] of Object.entries(THRESHOLDS)) p[k] = d
+  return p
 }
 
 // ── The upload filter (P13) ──────────────────────────────────────────────────
@@ -207,11 +264,12 @@ function ymd(day) {
 
 // ── One unit ─────────────────────────────────────────────────────────────────
 
-function finished(unit, completed) {
-  if (unit.service !== 'sonarr') return completed.length > 0
+// How much of a unit is finished: `[n, of]`, episodes for a season (files
+// standing in for episodes), and 1 of 1 or 0 of 1 for a movie.
+function finishedOf(unit, completed) {
+  if (unit.service !== 'sonarr') return [completed.length > 0 ? 1 : 0, 1]
   const eps = new Set(completed.filter(p => p[2] != null).map(p => p[2]))
-  const n = eps.size || completed.length
-  return n >= Math.max(1, unit.files || 1)
+  return [eps.size || completed.length, Math.max(1, unit.files || 1)]
 }
 
 // The same film or episode finished again a year or more later, within three
@@ -272,41 +330,51 @@ function span(completed) {
   return lo == null ? 0 : hi - lo
 }
 
-// `{cls, last, note}` for one unit. `ctx` is `{today, prefs, recentSeasons}`,
-// `recentSeasons` a Map of series key → seasons with a play in the recent days.
+// The share of a play that counts as finished, as a percentage.
+const finishedPct = prefs => (isInt(prefs?.finishedPct) ? prefs.finishedPct : FINISHED_PCT)
+
+// `{cls, last, note, finished, of, best, span}` for one unit. `ctx` is
+// `{today, prefs, recentSeasons}`, `recentSeasons` a Map of series key →
+// seasons with a play in the recent days. `finished`/`of` are the episodes
+// finished (`finishedOf`), `best` the furthest any play got (a percentage) and
+// `span` the days the finished plays spread over: what a row says about why
+// it's in its class (P16).
 export function classifyUnit(unit, ctx) {
   const { today, prefs } = ctx
   if (unit.in_plex !== true) return { cls: 'unknown', last: null, note: unit.in_plex === false ? 'not_in_plex' : 'plex_unavailable' }
   if (unit.kept) return { cls: 'kept', last: lastPlay(unit), note: unit.kept }
   const plays = unit.plays || []
-  const completed = plays.filter(p => (p[1] ?? 0) >= FINISHED_PCT)
+  const pct = finishedPct(prefs)
+  const completed = plays.filter(p => (p[1] ?? 0) >= pct)
   const last = maxDay(plays)
+  const [done, of] = finishedOf(unit, completed)
+  let best = null
+  for (const p of plays) if (isInt(p[1]) && (best == null || p[1] > best)) best = p[1]
+  const spanDays = span(completed)
+  const out = (cls, note = null) => ({ cls, last, note, finished: done, of, best, span: spanDays })
   if (completed.length) {
     // Regular first: a show watched all year is also watched every December.
     const lastDone = maxDay(completed)
-    if (span(completed) >= prefs.regularGapDays && today - lastDone <= prefs.regularMonths * MONTH) {
-      return { cls: 'regular', last, note: null }
+    if (spanDays >= prefs.regularGapDays && today - lastDone <= prefs.regularMonths * MONTH) {
+      return out('regular')
     }
     const month = seasonal(unit, completed, today)
-    if (month) return { cls: 'seasonal', last, note: month }
+    if (month) return out('seasonal', month)
   }
   if (!plays.length) {
     if (unit.service === 'sonarr') {
       const seen = ctx.recentSeasons.get(seriesKey(unit)) || []
-      if (seen.some(s => s < unit.season)) return { cls: 'upnext', last: null, note: null }
+      if (seen.some(s => s < unit.season)) return out('upnext')
     }
     const added = addedDay(unit)
-    if (added == null) return { cls: 'new', last: null, note: 'age_unknown' }
-    return today - added < prefs.newDays ? { cls: 'new', last: null, note: null }
-      : { cls: 'shelf', last: null, note: null }
+    if (added == null) return out('new', 'age_unknown')
+    return out(today - added < prefs.newDays ? 'new' : 'shelf')
   }
   const since = today - last
-  if (finished(unit, completed)) {
-    return since >= prefs.doneMonths * MONTH ? { cls: 'done', last, note: null }
-      : { cls: 'recent', last, note: null }
+  if (done >= of) {
+    return out(since >= prefs.doneMonths * MONTH ? 'done' : 'recent')
   }
-  return since >= prefs.abandonedMonths * MONTH ? { cls: 'abandoned', last, note: null }
-    : { cls: 'inprogress', last, note: null }
+  return out(since >= prefs.abandonedMonths * MONTH ? 'abandoned' : 'inprogress')
 }
 
 function lastPlay(unit) {
@@ -333,18 +401,22 @@ function recentSeasons(units, today, prefs) {
   return out
 }
 
-// How much a unit's watch history says keep it, 0–1, for a candidate class.
-function watchKeep(c, today, prefs, ageDays) {
-  if (c.cls === 'abandoned') return 0.15
-  if (c.cls === 'done') {
-    const past = (today - c.last) / MONTH - prefs.doneMonths
-    return 0.6 - 0.5 * clamp01(past / 24)
-  }
-  if (c.cls === 'shelf') {
-    const past = (ageDays ?? prefs.newDays) - prefs.newDays
-    return 0.7 - 0.6 * clamp01(past / 730)
-  }
-  return 1
+// How long nobody's touched a unit, in days: since its last play, or never
+// played, since it was added. Null when neither is known.
+export function idleDays(unit, today) {
+  const from = isInt(unit.c?.last) ? unit.c.last : addedDay(unit)
+  return from == null ? null : Math.max(0, today - from)
+}
+
+// How much a unit's watch history says keep it, 0–1 (P16): its class's
+// priority picks the band (`LEVEL_TOP`), and the longer nobody's touched it
+// the lower in the band. An unknown idle time sits mid-band. A protected
+// class says keep it outright, though a candidate group never holds one.
+export function watchKeep(unit, today, prefs) {
+  const top = LEVEL_TOP[levelOf(prefs, unit.c.cls)]
+  if (top == null) return 1
+  const idle = idleDays(unit, today)
+  return top - LEVEL_BAND * (idle == null ? 0.5 : clamp01(idle / STALE_DAYS))
 }
 
 // ── Titles ───────────────────────────────────────────────────────────────────
@@ -432,7 +504,7 @@ export function buildGroups(data, prefs, filter) {
     const ageDays = newest == null ? null : today - newest
     const lasts = us.map(u => u.c.last).filter(isInt)
     const unknown = us.some(u => u.c.cls === 'unknown')
-    const guarded = us.filter(u => CLASSES[u.c.cls].pile === 'protected')
+    const guarded = us.filter(u => pileOf(prefs, u.c.cls) === 'protected')
     const pile = unknown ? 'unknown' : guarded.length || reasons.length ? 'protected' : 'candidate'
     // Held back only by a gate: the row names the gate, since its watch class
     // (Done, Shelf) is a candidate's.
@@ -450,7 +522,7 @@ export function buildGroups(data, prefs, filter) {
       minSeeders: seeders.length ? Math.min(...seeders) : null,
       ageDays, lastPlay: lasts.length ? Math.max(...lasts) : null,
       pile, reasons, gate,
-      cls: groupClass(us, pile),
+      cls: groupClass(us, pile, prefs),
       score: null, keep: null,
     }
   })
@@ -458,12 +530,37 @@ export function buildGroups(data, prefs, filter) {
   return out
 }
 
-// The class a group is shown under: its most protective unit's.
-const CLASS_ORDER = Object.keys(CLASSES)
-function groupClass(us, pile) {
-  const pick = us.filter(u => CLASSES[u.c.cls].pile === pile)
+// The class a group is shown under: its most protective unit's, which for a
+// candidate is the one its watch score comes from (the lowest priority).
+// Between units alike in that, a fixed order: the more active watching first.
+const SHOWN_FIRST = ['unknown', 'kept', 'seasonal', 'regular', 'inprogress', 'recent', 'upnext',
+  'new', 'done', 'abandoned', 'shelf']
+const LEVEL_RANK = { unknown: -1, never: 0, low: 1, normal: 2, high: 3 }
+function groupClass(us, pile, prefs) {
+  const pick = us.filter(u => pileOf(prefs, u.c.cls) === pile)
   const pool = pick.length ? pick : us
-  return pool.reduce((a, u) => (CLASS_ORDER.indexOf(u.c.cls) < CLASS_ORDER.indexOf(a) ? u.c.cls : a), pool[0]?.c.cls || 'unknown')
+  const key = cls => [LEVEL_RANK[levelOf(prefs, cls)], SHOWN_FIRST.indexOf(cls)]
+  return pool.reduce((a, u) => {
+    const [la, oa] = key(a)
+    const [lu, ou] = key(u.c.cls)
+    return lu < la || (lu === la && ou < oa) ? u.c.cls : a
+  }, pool[0]?.c.cls || 'unknown')
+}
+
+// Each class's movies and seasons and their bytes, over `groups`, for the
+// page's table of classes: `{cls: {n, bytes}}`. And the groups each gate holds
+// back on its own: `{gate: n}`.
+export function classTally(groups) {
+  const out = Object.fromEntries(Object.keys(CLASSES).map(k => [k, { n: 0, bytes: 0 }]))
+  const gates = Object.fromEntries(Object.keys(GATES).map(k => [k, 0]))
+  for (const g of groups) {
+    for (const u of g.units) {
+      const t = out[u.c.cls]
+      if (t) { t.n += 1; t.bytes += u.bytes || 0 }
+    }
+    if (g.gate && g.gate in gates) gates[g.gate] += 1
+  }
+  return { classes: out, gates }
 }
 
 function scoreCandidates(cands, prefs, today) {
@@ -474,7 +571,7 @@ function scoreCandidates(cands, prefs, today) {
   for (const g of cands) {
     const n = cands.length
     const size = n > 1 ? 1 - rank.get(g.id) / (n - 1) : 0.5
-    const watch = Math.max(...g.units.map(u => watchKeep(u.c, today, prefs, g.ageDays)))
+    const watch = Math.max(...g.units.map(u => watchKeep(u, today, prefs)))
     const perMonth = g.freed > 0 ? (g.yieldBytes / g.freed) * (MONTH / g.yieldSpan) : 0
     const yld = clamp01(perMonth / YIELD_FULL_PER_MONTH)
     const age = g.ageDays == null ? 0.5 : clamp01(1 - g.ageDays / 1095)

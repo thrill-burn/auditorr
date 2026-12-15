@@ -69,9 +69,15 @@ LIB = {'movies': [{'key': '100', 'files': ['/plex/movies/Film (2001)/Film.mkv'],
 DAY = 86400
 
 
-def _play(kind, key, at, pct=100, show='', season=None, episode=None, user='1'):
-    return {'kind': kind, 'key': key, 'show': show, 'season': season, 'episode': episode,
-            'at': at, 'pct': pct, 'user': user}
+def _play(kind, key, at, pct=100, show='', season=None, episode=None, user='1', src=None,
+          until=None):
+    p = {'kind': kind, 'key': key, 'show': show, 'season': season, 'episode': episode,
+         'at': at, 'pct': pct, 'user': user}
+    if src:
+        p['src'] = src
+    if src == 'tautulli':
+        p['until'] = until
+    return p
 
 
 def _join(lib=LIB, plays=(), titles=TITLES, tags=None):
@@ -101,7 +107,7 @@ def test_plays_join_by_rating_key_and_by_show_and_season():
     per, counts = _join(plays=plays)
     assert per[0]['plays'] == [[10, 92, None]]
     assert per[1]['plays'] == [[21, 100, 1]] and per[2]['plays'] == [[20, 40, 1]]
-    assert counts == {'plays': 8, 'joined': 3, 'elsewhere': 3, 'unjoined': 2,
+    assert counts == {'plays': 8, 'joined': 3, 'joined_plex': 0, 'elsewhere': 3, 'unjoined': 2,
                       'movies_placed': 1, 'shows_placed': 1, 'shows_no_folder': 0}
 
 
@@ -323,9 +329,9 @@ def test_plex_history_is_completed_views_with_the_show_and_season():
     plays = _plex.history(CFG, session=s)
     assert plays == [
         {'kind': 'episode', 'key': '9', 'show': '200', 'season': 2, 'episode': 5,
-         'at': 1700000000, 'pct': 100, 'user': '1'},
+         'at': 1700000000, 'pct': 100, 'user': '1', 'src': 'plex'},
         {'kind': 'movie', 'key': '100', 'show': '', 'season': None, 'episode': None,
-         'at': 1690000000, 'pct': 100, 'user': '4'}]
+         'at': 1690000000, 'pct': 100, 'user': '4', 'src': 'plex'}]
 
 
 TCFG = dict(CFG, TAUTULLI_URL='http://tautulli:8181', TAUTULLI_API_KEY='k')
@@ -334,7 +340,7 @@ TCFG = dict(CFG, TAUTULLI_URL='http://tautulli:8181', TAUTULLI_API_KEY='k')
 def test_tautulli_pages_history_and_reads_how_far_each_play_got():
     rows = [{'media_type': 'episode', 'rating_key': 9, 'grandparent_rating_key': 200,
              'parent_media_index': '2', 'media_index': '5', 'date': 1700000000,
-             'percent_complete': 64, 'user_id': 123},
+             'stopped': 1700002400, 'percent_complete': 64, 'user_id': 123},
             {'media_type': 'movie', 'rating_key': 100, 'date': 1690000000,
              'percent_complete': 130, 'user_id': 456},
             {'media_type': 'track', 'rating_key': 1, 'date': 1}]
@@ -349,7 +355,9 @@ def test_tautulli_pages_history_and_reads_how_far_each_play_got():
         plays = _tautulli.history(TCFG, session=s)
     assert [p['pct'] for p in plays] == [64, 100]
     assert plays[0] == {'kind': 'episode', 'key': '9', 'show': '200', 'season': 2, 'episode': 5,
-                        'at': 1700000000, 'pct': 64, 'user': '123'}
+                        'at': 1700000000, 'pct': 64, 'user': '123', 'src': 'tautulli',
+                        'until': 1700002400}
+    assert plays[1]['until'] is None, 'no stop time read as none, never as 0'
     assert len(s.calls) == 2 and s.calls[0][1]['grouping'] == 1
     assert s.calls[0][0] == 'http://tautulli:8181/api/v2'
 
@@ -371,18 +379,155 @@ def test_viewers_count_only_picks_of_the_source_in_use():
     assert watch.viewer_filter(dict(CFG, PRUNE_WATCH_USERS=[])) == (None, 0)
 
 
+def _plays(cfg, taut=(), plex=()):
+    with patch.object(watch._tautulli, 'history', return_value=[dict(p) for p in taut]), \
+            patch.object(watch._plex, 'history', return_value=[dict(p) for p in plex]):
+        return watch.plays(cfg)
+
+
 def test_an_empty_pick_counts_every_play():
     hist = [_play('movie', '1', 1, user='1'), _play('movie', '2', 1, user='2')]
-    with patch.object(watch._tautulli, 'history', return_value=hist):
-        _src, plays, viewers = watch.plays(dict(TCFG, PRUNE_WATCH_USERS=[]))
-    assert len(plays) == 2 and viewers == 'all'
+    got = _plays(dict(TCFG, PRUNE_WATCH_USERS=[]), taut=hist)
+    assert len(got['plays']) == 2 and got['viewers'] == 'all'
 
 
 def test_plays_by_other_viewers_are_left_out():
     hist = [_play('movie', '1', 1, user='1'), _play('movie', '2', 1, user='2')]
-    with patch.object(watch._tautulli, 'history', return_value=hist):
-        src, plays, viewers = watch.plays(dict(TCFG, PRUNE_WATCH_USERS=['t:2']))
-    assert src == 'tautulli' and [p['key'] for p in plays] == ['2'] and viewers == 1
+    got = _plays(dict(TCFG, PRUNE_WATCH_USERS=['t:2']), taut=hist)
+    assert [p['key'] for p in got['plays']] == ['2'] and got['viewers'] == 1
+    assert got['sources'] == ['tautulli', 'plex']
+
+
+# ── Both histories, merged (P15) ────────────────────────────────────────────
+
+T0 = 30 * DAY + 20 * 3600       # an evening
+
+
+def _t(kind, key, at, pct=100, until=None, **kw):
+    return _play(kind, key, at, pct, src='tautulli', until=at + 2400 if until is None else until, **kw)
+
+
+def _p(kind, key, at, **kw):
+    return _play(kind, key, at, 100, src='plex', **kw)
+
+
+def test_plex_s_record_of_a_tautulli_play_is_that_play_and_says_it_was_finished():
+    """Stopped at the credits: Tautulli says 80%, and Plex counted it watched.
+    The episode's own key changed since (its file was replaced): its place in
+    the show is what matches."""
+    taut = [_t('movie', '100', T0, 80),
+            _t('episode', '901', T0 + DAY, 70, show='200', season=1, episode=1, user='900')]
+    plex = [_p('movie', '100', T0 + 2000),
+            _p('episode', '951', T0 + DAY + 2300, show='200', season=1, episode=1, user='1')]
+    got = _plays(TCFG, taut, plex)
+    assert [(p['src'], p['key'], p['pct']) for p in got['plays']] == \
+        [('tautulli', '100', 100), ('tautulli', '901', 100)]
+    assert got['plex_only'] == 0 and got['plex_unmatched'] == 0
+    # A Tautulli play Plex has no view of keeps its own percentage.
+    got = _plays(TCFG, taut, [])
+    assert [p['pct'] for p in got['plays']] == [80, 70]
+
+
+def test_a_view_only_plex_has_is_added_and_joins_its_season():
+    """Tautulli was down that week: only Plex recorded the season. The job
+    reads both and says how many matched plays only Plex had."""
+    plex = [_p('episode', '951', T0 + 7 * DAY, show='200', season=1, episode=1),
+            _p('episode', '952', T0 + 8 * DAY, show='200', season=1, episode=2)]
+    taut = [_t('movie', '100', T0)]
+    phase = lambda *a: None
+    with patch('app.db_load_file_results', return_value=_row()), \
+            patch('app.db_get_meta', return_value={'id': 'gen1'}), \
+            patch('app.fetch_arr_all_titles_result', return_value=(TITLES, [])), \
+            patch('arr.fetch_arr_tag_labels', return_value={}), \
+            patch('watch.library', return_value=LIB), \
+            patch.object(watch._tautulli, 'history', return_value=taut), \
+            patch.object(watch._plex, 'history', return_value=plex), \
+            patch('app.sources.list_torrents_detailed', return_value=([], {})), \
+            patch('app.db_load_upload_points', return_value=[]):
+        out = app._prune_build(dict(TCFG), phase)
+    w = out['watch']
+    assert w['sources'] == ['tautulli', 'plex'] and w['source'] == 'tautulli'
+    assert w['joined'] == 3 and w['joined_plex'] == 2 and w['plex_only'] == 2
+    assert out['units'][1]['plays'] == [[37, 100, 1], [38, 100, 2]]
+    assert out['units'][0]['plays'] == [[30, 100, None]]
+
+
+def test_a_show_plex_keyed_again_joins_once_through_plex_s_own_history():
+    """The show was removed and added again: Tautulli's play names its old key,
+    which Plex no longer lists, and Plex's own history the new one. The season
+    gets the play once, and the old key's play is still counted as unjoined."""
+    taut = [_t('episode', '901', T0, show='777', season=1, episode=1)]
+    plex = [_p('episode', '951', T0 + 2000, show='200', season=1, episode=1)]
+    got = _plays(TCFG, taut, plex)
+    assert got['plex_only'] == 1
+    per, counts = _join(plays=got['plays'])
+    assert per[1]['plays'] == [[30, 100, 1]]
+    assert counts['joined'] == 1 and counts['joined_plex'] == 1 and counts['unjoined'] == 1
+
+
+def test_two_people_watching_together_are_two_plays_and_teach_no_account():
+    taut = [_t('movie', '100', T0, user='900'), _t('movie', '100', T0 + 60, user='901')]
+    plex = [_p('movie', '100', T0 + 2000, user='1'), _p('movie', '100', T0 + 2050, user='7')]
+    rows, added, viewer_of = watch.merge_plays(taut, plex)
+    assert len(rows) == 2 and added == [] and viewer_of == {}
+
+
+def test_a_second_view_inside_one_play_is_a_play_of_its_own():
+    """Grouped by Tautulli into one row, watched twice by Plex's count."""
+    taut = [_t('movie', '100', T0, until=T0 + 9000)]
+    plex = [_p('movie', '100', T0 + 3000), _p('movie', '100', T0 + 8500)]
+    rows, added, _ = watch.merge_plays(taut, plex)
+    assert len(rows) == 1 and [p['at'] for p in added] == [T0 + 8500]
+
+
+def test_a_view_outside_every_play_of_the_item_is_added():
+    taut = [_t('movie', '100', T0)]                         # stopped 40 minutes in
+    rows, added, _ = watch.merge_plays(taut, [_p('movie', '100', T0 + 2400 + 3601),
+                                               _p('movie', '100', T0 - 3601),
+                                               _p('movie', '101', T0 + 100)])
+    assert len(added) == 3
+    # With no stop time, a play is taken to have run NO_STOP_SPAN.
+    taut = [_t('movie', '100', T0, until=0)]
+    _rows, added, _ = watch.merge_plays(taut, [_p('movie', '100', T0 + watch.NO_STOP_SPAN)])
+    assert added == []
+
+
+def test_plays_only_plex_has_follow_the_picks_through_the_accounts_both_recorded():
+    """Plex numbers the owner 1, Tautulli by plex.tv: the views both recorded say
+    who is who. An account no view matched is counted, and said so: leaving its
+    plays out would read titles as less watched, the direction that deletes."""
+    taut = [_t('movie', '100', T0, user='900'), _t('movie', '101', T0 + DAY, user='901')]
+    plex = [_p('movie', '100', T0 + 2000, user='1'), _p('movie', '101', T0 + DAY + 2000, user='7'),
+            _p('movie', '102', T0 + 9 * DAY, user='1'),      # Tautulli down: the owner's
+            _p('movie', '103', T0 + 9 * DAY, user='7'),      # the guest's
+            _p('movie', '104', T0 + 9 * DAY, user='8')]      # never seen by Tautulli
+    _rows, _added, viewer_of = watch.merge_plays(taut, plex)
+    assert viewer_of == {'1': '900', '7': '901'}
+    got = _plays(dict(TCFG, PRUNE_WATCH_USERS=['t:900']), taut, plex)
+    assert sorted(p['key'] for p in got['plays']) == ['100', '102', '104']
+    assert got['plex_only'] == 2 and got['plex_unmatched'] == 1
+    got = _plays(TCFG, taut, plex)
+    assert got['plex_only'] == 3 and got['plex_unmatched'] == 0, 'everyone: nothing to match'
+
+
+def test_either_history_failing_fails_the_watch():
+    """A play Tautulli has and Plex doesn't (one stopped part way) is missing
+    without it, and a started show reads never watched: both must answer."""
+    with patch.object(watch._tautulli, 'history', return_value=[]), \
+            patch.object(watch._plex, 'history', side_effect=_plex.PlexError('Plex answered HTTP 500')):
+        with pytest.raises(watch.WatchError):
+            watch.plays(TCFG)
+    with patch.object(watch._tautulli, 'history', side_effect=_tautulli.TautulliError('down')), \
+            patch.object(watch._plex, 'history', return_value=[]):
+        with pytest.raises(watch.WatchError):
+            watch.plays(TCFG)
+
+
+def test_without_tautulli_the_plays_are_plex_s_alone():
+    with patch.object(watch._tautulli, 'history', side_effect=AssertionError('asked')), \
+            patch.object(watch._plex, 'history', return_value=[_p('movie', '100', T0, user='1')]):
+        got = watch.plays(dict(CFG, PRUNE_WATCH_USERS=['p:1']))
+    assert got['sources'] == ['plex'] and len(got['plays']) == 1 and got['plex_only'] == 0
 
 
 # ── The job ─────────────────────────────────────────────────────────────────
@@ -467,7 +612,9 @@ def test_the_build_joins_everything_and_says_what_it_could_not_ask():
             patch('app.fetch_arr_all_titles_result', return_value=(TITLES, [])), \
             patch('arr.fetch_arr_tag_labels', return_value={'radarr': {3: 'keep'}}), \
             patch('watch.library', return_value=LIB), \
-            patch('watch.plays', return_value=('plex', [_play('movie', '100', 10 * DAY)], 'all')), \
+            patch('watch.plays', return_value={'sources': ['plex'], 'viewers': 'all',
+                                               'plays': [_play('movie', '100', 10 * DAY)],
+                                               'plex_only': 0, 'plex_unmatched': 0}), \
             patch('app.sources.list_torrents_detailed',
                   side_effect=sources.SourceConnectionError('down')), \
             patch('app.db_load_upload_points', return_value=[]):

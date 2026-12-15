@@ -5937,12 +5937,17 @@ def _prune_build(cfg, phase):
         lib = watch.library(cfg, progress=lambda d, t: phase('plex', d, t),
                             folders_progress=lambda d, t: phase('folders', d, t))
         phase('plays')
-        src, plays, viewers = watch.plays(cfg, progress=lambda d, t: phase('plays', d, t))
+        got = watch.plays(cfg, progress=lambda d, t: phase('plays', d, t),
+                          plex_progress=lambda d, t: phase('plays_plex', d, t))
+        plays = got['plays']
         _allowed, ignored = watch.viewer_filter(cfg)
         per, counts = prune.join_watch(cfg, row, titles, tag_labels, lib, plays,
                                        lambda p: watch.local_path(cfg, p))
         first = min((p['at'] for p in plays), default=None)
-        watch_out = {'source': src, 'ok': True, 'viewers': viewers, 'picks_ignored': ignored,
+        # `source` is whose accounts the picks are; `sources` whose plays these are.
+        watch_out = {'source': watch.history_source(cfg), 'sources': got['sources'], 'ok': True,
+                     'viewers': got['viewers'], 'picks_ignored': ignored,
+                     'plex_only': got['plex_only'], 'plex_unmatched': got['plex_unmatched'],
                      'first_play': first // 86400 if first is not None else None,
                      'movies': len(lib['movies']), 'shows': len(lib['shows']), **counts}
     except watch.WatchError as e:

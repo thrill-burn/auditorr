@@ -177,7 +177,10 @@ def history(cfg, progress=None, session=None):
     """Every completed view Plex recorded, as plays (see `watch.Play`).
 
     Plex's history lists finished views only, so each is 100%; the page says
-    *Abandoned* and *In progress* need Tautulli.
+    *Abandoned* and *In progress* need Tautulli. It's read beside Tautulli's
+    too (P15): Plex records a view whether or not Tautulli was running, and
+    keeps it against the item's guid, not its rating key, so a show added
+    again since should still join under its new key.
     """
     out = []
     for h in _paged(cfg, '/status/sessions/history/all', 'Metadata',
@@ -197,5 +200,6 @@ def history(cfg, progress=None, session=None):
             'at':      int(at),
             'pct':     100,
             'user':    str(h.get('accountID')) if h.get('accountID') is not None else '',
+            'src':     'plex',
         })
     return out
