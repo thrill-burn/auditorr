@@ -182,9 +182,6 @@ console.log(JSON.stringify({
   rankSpace: rank(R.withPreset(prefs, 'space')),
   rankSeed: rank(R.withPreset(prefs, 'seed')),
   rankSize: rank(['watch', 'yield', 'age'].reduce((p, k) => R.withWeight(p, k, 0), R.withWeight(prefs, 'size', 3))),
-  goal: R.goalCut(R.rankCandidates(groups), 45 * 1024 ** 3),
-  goalShort: R.goalCut(R.rankCandidates(groups), 10 * 1024 ** 4),
-  goalNone: R.goalCut(R.rankCandidates(groups), 0),
   offline: offline.map(g => [g.id, g.pile, g.reasons.map(r => r.kind), g.gate]),
   picked: R.pickedTrackers(payload, pickA),
   groupsA: groupsA.map(strip),
@@ -362,14 +359,6 @@ class PruneRulesTests(unittest.TestCase):
         self.assertLess(self.got['rankSpace'].index(8), self.got['rankSeed'].index(8))
         self.assertTrue(all(self.g[i]['score'] is not None for i in cands))
         self.assertTrue(all(self.g[i]['score'] is None for i in set(self.g) - cands))
-
-    def test_goal_mode_cuts_the_ranking_where_it_reaches_the_goal(self):
-        goal = self.got['goal']
-        self.assertTrue(goal['reached'])
-        self.assertGreaterEqual(goal['freed'], 45 * GB)
-        self.assertFalse(self.got['goalShort']['reached'])
-        self.assertEqual(self.got['goalShort']['count'], 5)
-        self.assertIsNone(self.got['goalNone'])
 
     def test_a_show_watched_all_year_classifies_at_once(self):
         cls, ms = self.got['busy']

@@ -60,8 +60,8 @@ const ICON = { width: 12, height: 12, viewBox: '0 0 24 24', fill: 'none', stroke
 
 function PathsButton({ name, node, onOpenPopup }) {
   return (
-    <IconButton size="sm" title="Show hardlinks & duplicates"
-      onClick={e => { e.stopPropagation(); onOpenPopup({ name, linkedPaths: node.linked_paths, duplicatePaths: node.duplicate_paths, anchorRect: e.currentTarget.getBoundingClientRect() }) }}>
+    <IconButton size="sm" title={node.extra_links?.length ? 'Show hardlinks, duplicates & extra links' : 'Show hardlinks & duplicates'}
+      onClick={e => { e.stopPropagation(); onOpenPopup({ name, linkedPaths: node.linked_paths, duplicatePaths: node.duplicate_paths, extraPaths: node.extra_links, anchorRect: e.currentTarget.getBoundingClientRect() }) }}>
       <svg {...ICON}><circle cx="12" cy="12" r="10" /><path d="M12 16v-4M12 8h.01" /></svg>
     </IconButton>
   )
@@ -238,7 +238,7 @@ function SizeInput({ value, onChange, placeholder }) {
   )
 }
 
-function PathsModal({ name, linkedPaths, duplicatePaths, onClose, anchorRect }) {
+function PathsModal({ name, linkedPaths, duplicatePaths, extraPaths, onClose, anchorRect }) {
   useEffect(() => {
     const handler = e => { if (e.key === 'Escape') onClose() }
     document.addEventListener('keydown', handler)
@@ -295,7 +295,7 @@ function PathsModal({ name, linkedPaths, duplicatePaths, onClose, anchorRect }) 
         </div>
 
         {linkedPaths?.length > 0 && (
-          <div style={{ marginBottom: duplicatePaths?.length > 0 ? 16 : 0 }}>
+          <div style={{ marginBottom: duplicatePaths?.length > 0 || extraPaths?.length > 0 ? 16 : 0 }}>
             <div style={{ fontFamily: 'var(--sans)', fontSize: 'var(--font-base)', fontWeight: 600, letterSpacing: 0, textTransform: 'none', color: 'var(--text)', marginBottom: 6 }}>
               Hardlinks ({linkedPaths.length})
             </div>
@@ -306,12 +306,28 @@ function PathsModal({ name, linkedPaths, duplicatePaths, onClose, anchorRect }) 
         )}
 
         {duplicatePaths?.length > 0 && (
-          <div>
+          <div style={{ marginBottom: extraPaths?.length > 0 ? 16 : 0 }}>
             <div style={{ fontFamily: 'var(--sans)', fontSize: 'var(--font-base)', fontWeight: 600, letterSpacing: 0, textTransform: 'none', color: 'var(--text)', marginBottom: 6 }}>
               Duplicates ({duplicatePaths.length})
             </div>
             {duplicatePaths.map((p, i) => (
               <div key={i} style={{ ...pathStyle, borderBottom: i < duplicatePaths.length - 1 ? '1px solid var(--border)' : 'none' }}>{p}</div>
+            ))}
+          </div>
+        )}
+
+        {/* Extra links (2026-12-14): the same file at library paths no arr
+            holds. The file is named above by the arr's own path. */}
+        {extraPaths?.length > 0 && (
+          <div>
+            <div style={{ fontFamily: 'var(--sans)', fontSize: 'var(--font-base)', fontWeight: 600, letterSpacing: 0, textTransform: 'none', color: 'var(--text)', marginBottom: 2 }}>
+              Extra links ({extraPaths.length})
+            </div>
+            <div style={{ fontSize: 'var(--font-sm)', color: 'var(--text-dim)', lineHeight: 1.5, marginBottom: 6 }}>
+              Also in the library, where no arr holds it. A media server can list the file here as a title of its own. Deleting a link frees no space; an exclusion rule takes it off this list.
+            </div>
+            {extraPaths.map((p, i) => (
+              <div key={i} style={{ ...pathStyle, borderBottom: i < extraPaths.length - 1 ? '1px solid var(--border)' : 'none' }}>{p}</div>
             ))}
           </div>
         )}
@@ -456,7 +472,7 @@ function FileRow({ name, node, depth, tab, sonarrConfigured, radarrConfigured, o
   const mediaType  = detectMediaType(node.path)
   const showSonarr = sonarrConfigured && (mediaType === 'tv'    || mediaType === 'unknown')
   const showRadarr = radarrConfigured && (mediaType === 'movie' || mediaType === 'unknown')
-  const hasPaths   = node.linked_paths?.length > 0 || node.duplicate_paths?.length > 0
+  const hasPaths   = node.linked_paths?.length > 0 || node.duplicate_paths?.length > 0 || node.extra_links?.length > 0
 
   const toast = useToast()
   const [sonarrState, setSonarrState] = useState('idle')
@@ -510,6 +526,7 @@ function FileRow({ name, node, depth, tab, sonarrConfigured, radarrConfigured, o
         <span style={{ fontFamily: 'var(--mono)', fontSize: 'var(--font-sm)', color: 'var(--text)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{name}</span>
         {hasPaths && <PathsButton name={name} node={node} onOpenPopup={onOpenPopup} />}
         {node.excluded && <Tag color="var(--text-dim)">excluded</Tag>}
+        {node.extra_links?.length > 0 && <Tag color="var(--text-dim)">extra link</Tag>}
       </div>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
         {showSearchButtons && showSonarr && (
@@ -541,7 +558,7 @@ function FlatFileRow({ node, tab, sonarrConfigured, radarrConfigured, isRevealed
   const mediaType  = detectMediaType(node.path)
   const showSonarr = sonarrConfigured && (mediaType === 'tv'    || mediaType === 'unknown')
   const showRadarr = radarrConfigured && (mediaType === 'movie' || mediaType === 'unknown')
-  const hasPaths   = node.linked_paths?.length > 0 || node.duplicate_paths?.length > 0
+  const hasPaths   = node.linked_paths?.length > 0 || node.duplicate_paths?.length > 0 || node.extra_links?.length > 0
 
   const toast = useToast()
   const [sonarrState, setSonarrState] = useState('idle')
@@ -598,6 +615,7 @@ function FlatFileRow({ node, tab, sonarrConfigured, radarrConfigured, isRevealed
           <span style={{ fontFamily: 'var(--mono)', fontSize: 'var(--font-sm)', color: 'var(--text)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{basename}</span>
           {hasPaths && <PathsButton name={basename} node={node} onOpenPopup={onOpenPopup} />}
           {node.excluded && <Tag color="var(--text-dim)">excluded</Tag>}
+          {node.extra_links?.length > 0 && <Tag color="var(--text-dim)">extra link</Tag>}
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
           {showSearchButtons && showSonarr && (
@@ -747,6 +765,9 @@ export default function FileExplorer({ files, loadError, onRetry, trackers, trac
   const [importFilter, setImportFilter] = useState(
     initialImportFilter === 'notImported' || initialStatus === 'NotImported' ? 'notImported' : 'all')
   const [dupFilter, setDupFilter] = useState(initialStatus === 'Duplicate' ? 'only' : 'any')
+  // Library files also linked where no arr holds them (`extra_links`): Last
+  // scan's *Show* opens here on them.
+  const [extraFilter, setExtraFilter] = useState(initialStatus === 'ExtraLinks' ? 'only' : 'any')
   // null = untouched, so the config default governs — including when the config
   // fetch lands after first paint. A click pins it for this visit only.
   const [exclChoice, setExclChoice] = useState(initialStatus === 'Excluded' ? 'only' : null)
@@ -806,6 +827,9 @@ export default function FileExplorer({ files, loadError, onRetry, trackers, trac
     const isExcl = f.excluded === true
     const eMatch = exclFilter === 'any' || (exclFilter === 'only' ? isExcl : !isExcl)
 
+    const extra = f.extra_links
+    const xMatch = extraFilter === 'any' || (extraFilter === 'only' ? !!extra : !extra)
+
     // A sidecar (`sidecar`, TRIAGE T19) is an .nfo or sample of a torrent the
     // library holds: no arr imports one, so it isn't "not imported".
     const iMatch = importFilter === 'all' || (importFilter === 'notImported' && !f.excluded && !f.imported && f.status !== 'Orphaned' && !f.sidecar)
@@ -816,13 +840,20 @@ export default function FileExplorer({ files, loadError, onRetry, trackers, trac
 
     const scMatch = seedCountMatches(seedCount, seedCountValue(f, aliases))
 
+    // A file is found by its extra links' folders too, where a media server
+    // may list it.
     const nMatch = !nameLower || f.path.toLowerCase().includes(nameLower)
+      || (extra != null && extra.some(p => p.toLowerCase().includes(nameLower)))
 
     const szMin = sizeMinBytes === null || f.size >= sizeMinBytes
     const szMax = sizeMaxBytes === null || f.size <= sizeMaxBytes
 
-    return sMatch && dMatch && eMatch && iMatch && tMatch && scMatch && nMatch && szMin && szMax
-  }), [files, statusFilter, dupFilter, exclFilter, importFilter, trackerInc, trackerExc, seedCount, nameLower, sizeMinBytes, sizeMaxBytes, aliases])
+    return sMatch && dMatch && eMatch && xMatch && iMatch && tMatch && scMatch && nMatch && szMin && szMax
+  }), [files, statusFilter, dupFilter, exclFilter, extraFilter, importFilter, trackerInc, trackerExc, seedCount, nameLower, sizeMinBytes, sizeMaxBytes, aliases])
+
+  // The Extra links flag is in the toolbar only while a file has one (or it's
+  // set), since most libraries have none.
+  const anyExtra = useMemo(() => tab === 'media' && (files || []).some(f => f.extra_links), [files, tab])
 
   const sortedFiltered = useMemo(() => {
     if (sortBy === 'size') return [...filtered].sort((a, b) => b.size - a.size)
@@ -949,8 +980,9 @@ export default function FileExplorer({ files, loadError, onRetry, trackers, trac
       {/* ── Toolbar ──
           A dense bar: every control in it is var(--control-h), 6px apart inside
           a group and a divider between groups. Status, Import, View and Sort are
-          one-of-N, so they are Segmented; Duplicates and Excluded are flags on a
-          separate axis from Status (issue #23), so they stay FlagToggles. */}
+          one-of-N, so they are Segmented; Duplicates, Excluded and Extra links
+          are flags on a separate axis from Status (issue #23), so they stay
+          FlagToggles. */}
       <div style={{
         background: 'var(--bg)',
         borderBottom: '1px solid var(--border)',
@@ -969,6 +1001,11 @@ export default function FileExplorer({ files, loadError, onRetry, trackers, trac
             label={'Excluded' + (exclFilter === 'any' && stats.excluded > 0 ? ` (${stats.excluded.toLocaleString()})` : '')}
             value={exclFilter} onChange={setExclChoice}
             onlyTitle="Show only excluded files" hideTitle="Hide excluded files" />
+          {(anyExtra || extraFilter !== 'any') && (
+            <FlagToggle label="Extra links" value={extraFilter} onChange={setExtraFilter}
+              onlyTitle="Show only files also linked where no arr holds them"
+              hideTitle="Hide files also linked where no arr holds them" />
+          )}
           {trackers.length > 0 && (
             <Button size="sm" variant={trackerPanelOpen ? 'secondary' : 'ghost'} pressed={trackerPanelOpen}
               onClick={() => setShowTrackers(s => !s)}>
@@ -1123,6 +1160,7 @@ export default function FileExplorer({ files, loadError, onRetry, trackers, trac
           name={popup.name}
           linkedPaths={popup.linkedPaths}
           duplicatePaths={popup.duplicatePaths}
+          extraPaths={popup.extraPaths}
           anchorRect={popup.anchorRect}
           onClose={() => setPopup(null)}
         />

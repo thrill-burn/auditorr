@@ -95,7 +95,7 @@ function runsLine(counts) {
   return `${plural(total, 'scan')} in the last 30 days · ${parts.length ? parts.join(', ') : 'all saved'}`
 }
 
-export function LastScanCard({ id, scanReport, details, savedAt, onScan, suggestionCount, onReviewSuggestions }) {
+export function LastScanCard({ id, scanReport, details, savedAt, onScan, suggestionCount, onReviewSuggestions, onShowExtraLinks }) {
   const sr = scanReport
   const st = scanState(sr)
   const run = sr?.last_run
@@ -119,6 +119,17 @@ export function LastScanCard({ id, scanReport, details, savedAt, onScan, suggest
     ...(d.unmanaged_check === 'ok' || d.unmanaged_check === 'unreachable' ? [['Unmanaged', d.unmanaged_check === 'ok'
       ? `${plural(d.unmanaged_count || 0, 'file')} not in Sonarr or Radarr`
       : <span title="Sonarr or Radarr didn't answer, so the library map shows the files they don't hold as Not seeded rather than guess."><Warn>not looked for</Warn></span>]] : []),
+    // Files an arr holds that are also linked at a library path no arr holds
+    // (2026-12-14). Only while there is one, and only when the arrs answered,
+    // as the Unmanaged row above says.
+    ...(d.unmanaged_check === 'ok' && d.extra_link_count > 0 ? [['Extra links', <>
+      <span title="A second library path to a file Sonarr or Radarr holds, in a place neither holds. A media server can list the file there as a title of its own.">
+        {plural(d.extra_link_count, 'file')} also linked where no arr holds {d.extra_link_count === 1 ? 'it' : 'them'}
+      </span>
+      {onShowExtraLinks && (
+        <Button size="chip" variant="subtle" onClick={onShowExtraLinks} style={{ marginLeft: 8, verticalAlign: 1 }}>Show ↗</Button>
+      )}
+    </>]] : []),
     ...(d.cleanup_unchecked_count > 0 ? [['Unchecked', <Warn>{plural(d.cleanup_unchecked_count, 'folder')} whose file list didn't load</Warn>]] : []),
     // Settings' exclusion suggestions (2026-11-20), while any is waiting to be
     // added or dismissed. No row when there's none.

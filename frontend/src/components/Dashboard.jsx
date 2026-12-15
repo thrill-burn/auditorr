@@ -699,7 +699,8 @@ export default function Dashboard({ data, changes, onNavigate, isRefreshing, onS
         <BiggestGapsCard row={mapRow} model={mapModel} onNavigate={onNavigate} onHighlight={setMapFocus} />
         <LastScanCard id="last-scan-card" scanReport={scanReport} details={det} savedAt={current.timestamp} onScan={onScan}
           suggestionCount={suggestionCount}
-          onReviewSuggestions={() => onNavigate({ tab: 'config', section: 'exclusions' })} />
+          onReviewSuggestions={() => onNavigate({ tab: 'config', section: 'exclusions' })}
+          onShowExtraLinks={() => onNavigate({ tab: 'media', status: 'ExtraLinks' })} />
         <NewInLibraryCard uploadStats={uploadStats} timeRange={TREND_DAYS} onNavigate={onNavigate} />
       </div>
     </div>

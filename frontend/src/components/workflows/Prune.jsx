@@ -3,10 +3,10 @@ import { api } from '../../api'
 import { formatBytes } from '../../utils'
 import {
   WorkflowPage, WorkflowHeader, EmptyState, WorkflowError, WorkflowWarning, Segmented, Button,
-  StatBox, Dot, ITEM_TITLE, SectionHeading, Disclosure, Spinner, SpinKeyframes, useAuditComplete, tint,
+  StatBox, Dot, ITEM_TITLE, SectionHeading, Disclosure, Spinner, SpinKeyframes, useAuditComplete,
 } from './shared'
 import {
-  readPrefs, writePrefs, withPreset, withWeight, buildGroups, rankCandidates, goalCut,
+  readPrefs, writePrefs, withPreset, withWeight, buildGroups, rankCandidates,
   readFilter, writeFilter, filterGroups, pickedTrackers, uploadSince, uploadEstimatedBefore,
   withClassLevel, classesAtDefaults, withClassDefaults, classTally, levelOf, pileOf, seasonLabel,
   PRESETS, WEIGHT_KEYS, WINDOWS, THRESHOLDS, CLASSES, CLASS_KEYS, GATES, agoText, dayText,
@@ -226,24 +226,17 @@ function GroupRow({ g, rank, today, prefs, picked, last }) {
   )
 }
 
-function Pile({ title, color, meta, desc, groups, ranked, today, prefs, picked, cut }) {
+function Pile({ title, color, meta, desc, groups, ranked, today, prefs, picked }) {
   const [all, setAll] = useState(false)
   if (!groups.length) return null
-  const shown = all ? groups : groups.slice(0, Math.max(SHOWN, cut ? cut.count : 0))
+  const shown = all ? groups : groups.slice(0, SHOWN)
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
       <SectionHeading title={title} dot={color} meta={meta} desc={desc} />
       <div style={{ background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 'var(--rl)', boxShadow: 'var(--elev-1)', overflow: 'hidden' }}>
         {shown.map((g, i) => (
-          <React.Fragment key={g.id}>
-            <GroupRow g={g} rank={ranked ? i + 1 : null} today={today} prefs={prefs}
-              picked={picked} last={i === shown.length - 1} />
-            {cut && cut.count === i + 1 && i < shown.length - 1 && (
-              <div style={{ padding: '6px 14px', background: tint(ACCENT, 8), borderBottom: '1px solid var(--border)', ...CAPTION, color: 'var(--text)' }}>
-                {cut.reached ? 'Your goal is reached above this line.' : 'Every candidate together falls short of your goal.'}
-              </div>
-            )}
-          </React.Fragment>
+          <GroupRow key={g.id} g={g} rank={ranked ? i + 1 : null} today={today} prefs={prefs}
+            picked={picked} last={i === shown.length - 1} />
         ))}
       </div>
       {groups.length > shown.length && (
@@ -380,7 +373,6 @@ function classSummary(prefs) {
 // ── The page ─────────────────────────────────────────────────────────────────
 
 const SOURCE_NAME = { tautulli: 'Tautulli', plex: 'Plex' }
-const GOAL_UNITS = { GB: 1024 ** 3, TB: 1024 ** 4 }
 
 export default function Prune({ onNavigate }) {
   const [data, setData] = useState(null)
@@ -389,8 +381,6 @@ export default function Prune({ onNavigate }) {
   const [prefs, setPrefsState] = useState(() => readPrefs(window.localStorage))
   const [filter, setFilterState] = useState(() => readFilter(window.sessionStorage))
   const [showClasses, setShowClasses] = useState(false)
-  const [goal, setGoal] = useState('')
-  const [goalUnit, setGoalUnit] = useState('TB')
   const timer = useRef(null)
   const alive = useRef(true)
 
@@ -429,8 +419,6 @@ export default function Prune({ onNavigate }) {
   const ranked = useMemo(() => rankCandidates(groups), [groups])
   const guarded = useMemo(() => groups.filter(g => g.pile === 'protected').sort((a, b) => b.freed - a.freed), [groups])
   const unknown = useMemo(() => groups.filter(g => g.pile === 'unknown').sort((a, b) => b.freed - a.freed), [groups])
-  const goalBytes = Number(goal) > 0 ? Number(goal) * GOAL_UNITS[goalUnit] : 0
-  const cut = useMemo(() => goalCut(ranked, goalBytes), [ranked, goalBytes])
   const candidateBytes = ranked.reduce((s, g) => s + g.freed, 0)
   const tally = useMemo(() => classTally(groups), [groups])
   const today = data?.today
@@ -574,34 +562,12 @@ export default function Prune({ onNavigate }) {
                 options={[{ value: 'all', label: 'Every title' }, { value: 'none', label: 'No upload' }, { value: 'some', label: 'Some upload' }]}
                 onChange={v => setFilter({ ...filter, show: v })} />
             </Row>
-            <Row label="Goal">
-              <span style={CAPTION}>Free</span>
-              <NumberInput value={goal} min={0} max={100000} width={88} ariaLabel="Goal"
-                onChange={v => setGoal(v ? String(v) : '')} />
-              <Segmented size="lg" mono label="Goal unit" value={goalUnit}
-                options={Object.keys(GOAL_UNITS).map(u => ({ value: u, label: u }))} onChange={setGoalUnit} />
-            </Row>
             <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
               <Disclosure open={showClasses} onClick={() => setShowClasses(o => !o)}>Watch classes</Disclosure>
               {!showClasses && <span style={CAPTION}>{classSummary(prefs)}</span>}
             </div>
             {showClasses && <ClassTable prefs={prefs} setPrefs={setPrefs} tally={tally} />}
           </div>
-
-          {cut && (
-            <div style={{ padding: '14px 18px', borderRadius: 'var(--rl)', border: `1px solid ${tint(ACCENT, 35)}`, background: tint(ACCENT, 6), display: 'flex', flexDirection: 'column', gap: 4 }}>
-              <span style={{ fontSize: 'var(--font-md)', fontWeight: 700, color: 'var(--text)' }}>
-                {cut.reached
-                  ? `The top ${plural(cut.count, 'title')} free ${formatBytes(cut.freed)}`
-                  : `Every candidate together frees ${formatBytes(cut.freed)}, short of your goal`}
-              </span>
-              <span style={CAPTION}>
-                {cut.reached
-                  ? 'The line in the list below marks where your goal is reached.'
-                  : 'Lower a threshold or a weight, or check the protected titles below.'}
-              </span>
-            </div>
-          )}
 
           {groups.length === 0 && (allGroups.length > 0 ? (
             <EmptyState title="No title to show"
@@ -613,7 +579,7 @@ export default function Prune({ onNavigate }) {
           ))}
 
           <Pile title="Candidates" color={ACCENT} groups={ranked} ranked today={today} prefs={prefs}
-            picked={picked} meta={`${ranked.length.toLocaleString()} · ${formatBytes(candidateBytes)}`} cut={cut}
+            picked={picked} meta={`${ranked.length.toLocaleString()} · ${formatBytes(candidateBytes)}`}
             desc="Ranked by how little each is watched and earning, weighted as above. Nothing is selected, and nothing here deletes." />
           <Pile title="Protected" color="var(--green)" groups={guarded} today={today} prefs={prefs}
             picked={picked} meta={guarded.length.toLocaleString()}

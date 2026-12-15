@@ -410,6 +410,22 @@ silently present it as current.
 
 ---
 
+## A movie shows twice in Plex, or Prune says Plex can't place it
+
+**Symptom:** a title Sonarr or Radarr has shows up twice in your media server,
+or under another title's name, or Prune lists it under *Unknown* with *Plex
+lists none of its files*.
+
+The file is probably hardlinked into a second folder in your library that no
+arr holds, and your media server reads that folder as a title of its own. The
+Dashboard's **Last scan** card counts these as **Extra links**; click *Show* to
+see them in Media, where the file's info button lists the other paths. Delete
+the extra link if it's a leftover (it frees no space, since the arr's copy is
+the same file), or exclude its folder in Settings if it's meant to be there.
+Have your media server rescan the folder afterwards.
+
+---
+
 ## Triage says "Not in Library" for something Sonarr/Radarr definitely has
 
 Almost always a **title in another language**. Non-English content is released

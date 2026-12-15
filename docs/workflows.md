@@ -186,6 +186,17 @@ hold while it reads your folders; if any of them doesn't answer, nothing is
 marked unmanaged on that scan, those files stay blue, and the Dashboard's *Last
 scan* card says so.
 
+**A file in two places in your library.** A hardlink takes no extra space, so
+the map draws a file once, however many folders hold it. When Sonarr or Radarr
+holds the file at one path and a folder no arr holds links to it too (a movie
+hardlinked into a folder named for another film, say), your media server can
+list it there as a title of its own. The Dashboard's *Last scan* card counts
+these as *Extra links*, and *Show* opens Media on them; the file is named by
+the arr's path, tagged *extra link*, and its info button lists the other paths.
+Deleting an extra link frees no space. If the second folder is on purpose, such
+as a hand-picked library of hardlinks, exclude it in Settings and the scan stops
+counting it.
+
 **Subtitles and artwork aren't blue either.** A subtitle Bazarr wrote, or an
 `.nfo` or poster your media server keeps beside a video, isn't in any torrent,
 and Backfill can't search for it. The map draws it in its title like any other
@@ -1147,9 +1158,7 @@ there at all included), *Some upload* the rest. A title whose torrent the
 client couldn't be asked about is in neither, since its upload isn't known.
 
 Hover a row's rank for its score and how each of the four made it up.
-
-**Goal**: type how much space you need, and a line in the ranking marks where
-the titles above it reach it. Nothing is selected for you.
+Nothing is selected for you.
 
 ### Watch classes
 

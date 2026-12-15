@@ -587,17 +587,6 @@ export function rankCandidates(groups) {
     .sort((a, b) => (b.score - a.score) || (b.freed - a.freed) || (a.id - b.id))
 }
 
-// The top of the ranking that reaches `goal` bytes: `{count, freed, reached}`.
-export function goalCut(ranked, goal) {
-  if (!(goal > 0)) return null
-  let freed = 0
-  for (let i = 0; i < ranked.length; i++) {
-    freed += ranked[i].freed
-    if (freed >= goal) return { count: i + 1, freed, reached: true }
-  }
-  return { count: ranked.length, freed, reached: false }
-}
-
 // `YYYY-MM-DD` as an epoch day.
 export function isoDay(iso) {
   const t = Date.parse(`${iso}T00:00:00Z`)

@@ -772,7 +772,9 @@ def _assemble_records(torrent_key_order, media_key_order, inode_map, duplicate_m
     """`unmanaged`: `unmanaged_test`'s answer for one library path, when the arrs
     gave a whole one. Each unseeded library record it says no arr holds is
     stamped `unmanaged`, here, in the loop that builds the records, so the
-    stamp costs no pass of its own; `counts['unmanaged']` says how many.
+    stamp costs no pass of its own; `counts['unmanaged']` says how many. It
+    also names `extra_links` (`_mark_extra_links`), and `counts['extra_links']`
+    says how many files have them.
 
     `torrent_folders`, when a dict, is filled by `_mark_whole_torrents` with
     each top-level torrent folder's registrations, for `exclusion_suggestions`.
@@ -863,11 +865,17 @@ def _assemble_records(torrent_key_order, media_key_order, inode_map, duplicate_m
     # loop: `duplicate_map` is looked up once a record, not twice (a tuple key
     # hashes again on every lookup), and `torrent_paths` once, not twice.
     add_key = (unlinked_keys if unlinked_keys is not None else array('q')).append
+    # A library file at more than one library path (`_mark_extra_links`). Only
+    # a file's second path reaches the `media_done` branch, so they're
+    # collected there and a file at one path pays nothing for it. Only with a
+    # whole answer from every arr, which is what tells the paths apart (R1).
+    more = [] if unmanaged is not None else None
     for file_key in media_key_order:
         info    = inode_map[file_key]
         if 'media_done' in info:
+            if more is not None:
+                more.append(info)
             continue
-        info['media_done'] = True
         # A linked inode's torrent record holds an equal `file_id` and
         # `trackers`: the library record takes the same objects (SCAN SC9).
         twin = info.get('torrent_record')
@@ -883,6 +891,9 @@ def _assemble_records(torrent_key_order, media_key_order, inode_map, duplicate_m
             "duplicate_paths": dups if dups is not None else [],
             "excluded": info['media_excluded'],
         }
+        # The inode is marked emitted with its record, which a later path of it
+        # reads in `_mark_extra_links`.
+        info['media_done'] = record
         if dups is not None:
             extra = _dedupe_paths(info['media_paths'])
             if extra:
@@ -897,6 +908,8 @@ def _assemble_records(torrent_key_order, media_key_order, inode_map, duplicate_m
                 record['unmanaged'] = True
                 counts['unmanaged'] += 1
         media_files_data.append(record)
+    if more:
+        _mark_extra_links(more, unmanaged, compiled_exclusions, counts)
     # Before the whole-torrent stamps, which read it.
     _mark_sidecars(torrent_files_data, sidecar_candidates)
     _mark_whole_torrents(torrent_files_data, media_files_data, folders=torrent_folders)
@@ -904,6 +917,81 @@ def _assemble_records(torrent_key_order, media_key_order, inode_map, duplicate_m
                           extra_paths=_extra_torrent_paths(inode_map),
                           leftovers=[r['leftover'] for r in torrent_files_data if r.get('leftover')])
     return torrent_files_data, media_files_data
+
+
+def _mark_extra_links(infos, unmanaged, compiled_exclusions, counts):
+    """Extra links (2026-12-14): a library file an arr holds, at a second
+    library path no arr holds.
+
+    One record stands for an inode, named after the first library path the walk
+    reached, so a second path went nowhere: a movie hardlinked into a folder no
+    arr holds, which a media server can list as a film of its own, and Prune
+    then reads the arr's movie as one the server can't place. For each library
+    file at more than one
+    library path, given as its inode entries (once per extra path; repeats are
+    skipped), this:
+
+    1. **Names the record after a path an arr holds**, when the walk reached one
+       it doesn't first: the torrent tree's rule (C17, a record is named after
+       its first *claimed* path) in the library. Its `excluded` is that path's,
+       so whether an exclusion hides the arr's file no longer depends on walk
+       order, and an `unmanaged` stamp the stray path earned goes. Its
+       `dedupe_paths` are worked out again from its new first path.
+    2. **Lists the paths no arr holds and no rule excludes** as `extra_links`,
+       full paths like `linked_paths` and `dedupe_paths`, sparse. A path a rule
+       covers is the way to keep a deliberate second folder (a curated library
+       of hardlinks) off the list. An excluded record lists none.
+
+    Nothing where no path, or every path, is an arr's: a stray file at two
+    paths is Unmanaged already, and two arrs (a 4K and a 1080p Radarr) may
+    share a file. `counts['extra_links']` counts the files listed. `unmanaged`
+    is `unmanaged_test`'s, whose `root` turns a path into the walk's relative
+    one; these files are few, so the long ways are fine here.
+    """
+    root = getattr(unmanaged, 'root', None)
+    if not root:
+        return
+    seen = set()
+    for info in infos:
+        if id(info) in seen:
+            continue
+        seen.add(id(info))
+        record = info['media_done']
+        paths = info['media_paths']
+        # Every path of the file is from one walk, so each is the same root
+        # spelling and its relative path: cut off, not `relpath`'s normalising
+        # (which `unmanaged`'s quick key then takes too).
+        r0 = record['path']
+        cut = len(paths[0]) - len(r0)
+        prefix = paths[0][:cut] if cut > 0 and paths[0].endswith(r0) else None
+        rels = [r0] + [p[cut:] if prefix is not None and p.startswith(prefix)
+                       else os.path.relpath(p, root) for p in paths[1:]]
+        held = [not unmanaged(r) for r in rels]
+        if not any(held) or all(held):
+            continue
+
+        def excluded(i):
+            return bool(compiled_exclusions is not None and compiled_exclusions.match(
+                paths[i], rels[i], os.path.basename(paths[i])))
+        if not held[0]:
+            i = held.index(True)
+            record['path'] = rels[i]
+            record['excluded'] = excluded(i)
+            if record.pop('unmanaged', None) and counts is not None:
+                counts['unmanaged'] -= 1
+            if 'dedupe_paths' in record:
+                extra = _dedupe_paths([paths[i]] + paths[:i] + paths[i + 1:])
+                if extra:
+                    record['dedupe_paths'] = extra
+                else:
+                    del record['dedupe_paths']
+        if record['excluded']:
+            continue
+        extra = [paths[i] for i in range(len(paths)) if not held[i] and not excluded(i)]
+        if extra:
+            record['extra_links'] = extra
+            if counts is not None:
+                counts['extra_links'] = counts.get('extra_links', 0) + 1
 
 
 def _media_root_names(media_files_data):
@@ -1448,7 +1536,7 @@ def _library_shape(scoring_media):
 # instead, from the lists the recompute already holds.)
 SCAN_ONLY_DETAILS = ('seed_byte_secs', 'max_seed_secs', 'oldest_media_age_days',
                      'cleanup_unchecked_count', 'empty_folder_count', 'empty_folders_unknown',
-                     'disk_space', 'unmanaged_check', 'unmanaged_count')
+                     'disk_space', 'unmanaged_check', 'unmanaged_count', 'extra_link_count')
 
 
 # ---------------------------------------------------------------------------
@@ -1562,6 +1650,8 @@ def unmanaged_test(managed, media_root):
         if dot > key.rfind('/') + 1 and key[dot:].lower() in VIDEO_EXTENSIONS:
             return key not in managed
         return not managed.holds_folder_of(key)
+    # What a full path is relative to, for `_mark_extra_links`.
+    unmanaged.root = media_root
     return unmanaged
 
 
@@ -3854,7 +3944,7 @@ def run_audit_process(trigger=None, persist_source_errors=True):
                  arr_ask['waited_secs'], arr_ask['timed_out'])
         if unmanaged_check == 'unreachable':
             log.info("Audit: Sonarr/Radarr didn't all answer, so no library file is marked unmanaged this scan")
-        stamp_counts = {'unmanaged': 0}
+        stamp_counts = {'unmanaged': 0, 'extra_links': 0}
         # Each top-level torrent folder's registrations, for the exclusion
         # suggestions; filled by the whole-torrent pass, which reads them anyway.
         torrent_folders = {}
@@ -3875,6 +3965,7 @@ def run_audit_process(trigger=None, persist_source_errors=True):
         prune_sums = _prune_unit_sums(prune_on, unmanaged_check, claims, units, inode_map,
                                       duplicate_map, cfg.get('MEDIA_PATH', ''))
         unmanaged_count = stamp_counts['unmanaged']
+        extra_link_count = stamp_counts['extra_links']
         del torrent_key_order, media_key_order, inode_map, duplicate_map
         # Its row and today's upload point, after the drop: not at the peak.
         prune_row, upload_plan = _prune_scan_pieces(
@@ -3924,6 +4015,10 @@ def run_audit_process(trigger=None, persist_source_errors=True):
             # says so when they didn't.
             'unmanaged_check': unmanaged_check,
             'unmanaged_count': unmanaged_count,
+            # Library files an arr holds that are also linked at a path no arr
+            # holds (`_mark_extra_links`). Looked for only when the arrs
+            # answered, as Unmanaged is.
+            'extra_link_count': extra_link_count,
         }
         # The history point is staged rather than written: it joins the publish
         # below, because the hourly/daily series accumulates and a point left
