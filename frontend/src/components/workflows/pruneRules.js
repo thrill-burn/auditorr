@@ -10,6 +10,8 @@
 // unit in it is, and nothing gates it. "Couldn't ask" is never "never watched"
 // (P1): a unit Plex doesn't place is Unknown, and so is its group.
 
+import { SIZE_UNITS, rangeBounds } from './listFilterRules.js'
+
 export const FINISHED_PCT = 85            // Tautulli's default "watched" percent, the default
 export const WINDOWS = [7, 30, 90, 180, 365]
 export const PREFS_KEY = 'auditorr_prune_prefs'
@@ -19,11 +21,30 @@ const MONTH = 30.44
 export const YIELD_FULL_PER_MONTH = 0.25
 
 export const PRESETS = {
-  watched: { label: 'Watched & done', weights: { size: 1, watch: 3, yield: 1, age: 1 } },
-  seed:    { label: 'Seed-first',     weights: { size: 1, watch: 1, yield: 3, age: 0 } },
-  space:   { label: 'Space saver',    weights: { size: 3, watch: 1, yield: 1, age: 1 } },
+  watched: { label: 'Watched',     weights: { size: 1, watch: 3, yield: 1, age: 1 } },
+  seed:    { label: 'Seed-first',  weights: { size: 1, watch: 1, yield: 3, age: 0 } },
+  space:   { label: 'Space saver', weights: { size: 3, watch: 1, yield: 1, age: 1 } },
 }
 export const WEIGHT_KEYS = ['size', 'watch', 'yield', 'age']
+
+// Which options each ranking shows under it (P17), by the weight they belong
+// to: Watched has the watch history's, Seed-first the upload's and seeding's,
+// Space saver the size's, and Custom all of them. **An option that isn't on
+// screen isn't applied** (`inUse`), so nothing narrows or re-ranks the list
+// unseen. What protects a title (the class priorities and their numbers, last
+// seeders, a tracker's minimum) is no option of a ranking: it holds in all of
+// them, or changing the ranking would lift a protection the user set.
+export const SECTIONS = {
+  watched: ['watch'],
+  seed:    ['yield'],
+  space:   ['size'],
+  custom:  ['watch', 'yield', 'size', 'age'],
+}
+export const sectionsOf = prefs => SECTIONS[prefs?.preset] || SECTIONS.custom
+
+// What *Biggest by* measures: everything deleting the title frees, or that per
+// library file, which tells an oversized film or episode from a long season.
+export const SIZE_BY = ['title', 'file']
 
 // Each threshold: [default, min, max].
 export const THRESHOLDS = {
@@ -71,6 +92,7 @@ export const DEFAULT_PREFS = {
   preset: 'watched',
   weights: { ...PRESETS.watched.weights },
   window: 90,
+  sizeBy: 'title',
   ...Object.fromEntries(Object.entries(THRESHOLDS).map(([k, [d]]) => [k, d])),
   classes: Object.fromEntries(CLASS_KEYS.map(k => [k, CLASSES[k].level])),
 }
@@ -118,6 +140,7 @@ export function normalizePrefs(raw) {
   if (!raw || typeof raw !== 'object' || raw.version !== PREFS_VERSION) return p
   if (raw.preset === 'custom' || PRESETS[raw.preset]) p.preset = raw.preset
   if (WINDOWS.includes(raw.window)) p.window = raw.window
+  if (SIZE_BY.includes(raw.sizeBy)) p.sizeBy = raw.sizeBy
   for (const [k, [, lo, hi]] of Object.entries(THRESHOLDS)) {
     if (isInt(raw[k]) && raw[k] >= lo && raw[k] <= hi) p[k] = Math.round(raw[k])
   }
@@ -169,40 +192,87 @@ export function withClassLevel(prefs, cls, level) {
   return { ...prefs, classes: { ...DEFAULT_PREFS.classes, ...prefs.classes, [cls]: level } }
 }
 
-// Whether the watch classes (their priorities and every threshold) are the
-// defaults, and the prefs with them put back. Rank by, the window and the
-// weights are left as they are.
+// Whether the watch classes (their priorities and every number their rules
+// use) are the defaults, and the prefs with them put back. Rank by, the window
+// and the weights are left as they are, and so is last seeders, which is a
+// seeding option and not a class's.
+const CLASS_NUMBERS = Object.keys(THRESHOLDS).filter(k => k !== 'lastSeeders')
+
 export function classesAtDefaults(prefs) {
   return CLASS_KEYS.every(k => levelOf(prefs, k) === CLASSES[k].level)
-    && Object.entries(THRESHOLDS).every(([k, [d]]) => prefs[k] === d)
+    && CLASS_NUMBERS.every(k => prefs[k] === THRESHOLDS[k][0])
 }
 
 export function withClassDefaults(prefs) {
   const p = { ...prefs, classes: { ...DEFAULT_PREFS.classes } }
-  for (const [k, [d]] of Object.entries(THRESHOLDS)) p[k] = d
+  for (const k of CLASS_NUMBERS) p[k] = THRESHOLDS[k][0]
   return p
 }
 
-// ── The upload filter (P13) ──────────────────────────────────────────────────
+// ── The filters (P13, P17) ───────────────────────────────────────────────────
 //
-// Whose upload counts, and whether to see only the titles with none (or some)
-// there. Picked on the page, since it changes day to day (the user,
-// 2026-12-14: it was a tick box per tracker in Settings). It's sessionStorage,
+// Each ranking's own (`SECTIONS`):
+//   Watched      `plays`: 'all', 'never', 'started' (not finished) or 'finished';
+//                `idle`: at least this many months since the last play, or since
+//                it was added when never played (0 is any)
+//   Seed-first   `trackers`: whose upload counts, [] for every tracker;
+//                `show`: 'all', 'some' upload in the window, 'none', or 'not'
+//                seeding there at all
+//   Space saver  `size`: a min–max range, as File Explorer's
+//
+// Picked on the page, since they change day to day (the user, 2026-12-14: whose
+// upload counts was a tick box per tracker in Settings). It's sessionStorage,
 // like Triage's and Cleanup's filters (#28): this page leads to deletes, and a
-// pick left from last week must not hide titles. `trackers` [] is every
-// tracker; `show` is 'all', 'none' (no upload in the window) or 'some'.
+// pick left from last week must not hide titles.
 export const FILTER_KEY = 'auditorr_prune_filter'
-export const SHOW_UPLOAD = ['all', 'none', 'some']
+export const SHOW_PLAYS = ['all', 'never', 'started', 'finished']
+export const IDLE_MONTHS = [0, 3, 6, 12, 24]
+export const SHOW_UPLOAD = ['all', 'some', 'none', 'not']
+export const SIZE_FIELD = { key: 'size', kind: 'range', label: 'Size', units: SIZE_UNITS, defaultUnit: 'GB' }
+const NO_SIZE = { min: '', max: '', unit: SIZE_FIELD.defaultUnit }
 
 export function normalizeFilter(raw) {
-  const f = { trackers: [], show: 'all' }
+  const f = { plays: 'all', idle: 0, trackers: [], show: 'all', size: { ...NO_SIZE } }
   if (!raw || typeof raw !== 'object') return f
+  if (SHOW_PLAYS.includes(raw.plays)) f.plays = raw.plays
+  if (IDLE_MONTHS.includes(raw.idle)) f.idle = raw.idle
   if (Array.isArray(raw.trackers)) {
     f.trackers = [...new Set(raw.trackers.filter(t => typeof t === 'string' && t))]
   }
   if (SHOW_UPLOAD.includes(raw.show)) f.show = raw.show
+  if (raw.size && typeof raw.size === 'object') {
+    for (const k of ['min', 'max']) if (typeof raw.size[k] === 'string') f.size[k] = raw.size[k]
+    if (raw.size.unit in SIZE_UNITS) f.size.unit = raw.size.unit
+  }
   return f
 }
+
+// The prefs and filter the page runs on: what the ranking's own options say,
+// and the default for every option it doesn't show. Both are stored whole, so
+// going back to a ranking finds its options as they were left.
+export function inUse(prefs, filter) {
+  const on = new Set(sectionsOf(prefs))
+  const f = normalizeFilter(filter)
+  const none = normalizeFilter(null)
+  const pick = (key, names) => Object.fromEntries(names.map(n => [n, (on.has(key) ? f : none)[n]]))
+  return {
+    prefs: {
+      ...prefs,
+      window: on.has('yield') ? prefs.window : DEFAULT_PREFS.window,
+      sizeBy: on.has('size') ? prefs.sizeBy : DEFAULT_PREFS.sizeBy,
+    },
+    filter: { ...pick('watch', ['plays', 'idle']), ...pick('yield', ['trackers', 'show']), ...pick('size', ['size']) },
+  }
+}
+
+// Whether a filter hides any title. Whose upload counts isn't one: it changes a
+// figure, never the list.
+export function isFiltered(filter) {
+  const f = normalizeFilter(filter)
+  return f.plays !== 'all' || f.idle > 0 || f.show !== 'all' || rangeBounds(SIZE_FIELD, f.size) != null
+}
+export const onWatch = filter => (filter?.plays || 'all') !== 'all' || filter?.idle > 0
+export const withoutFilters = filter => ({ ...normalizeFilter(null), trackers: normalizeFilter(filter).trackers })
 
 export function readFilter(storage) {
   try {
@@ -226,13 +296,22 @@ export function pickedTrackers(data, filter) {
   return (filter?.trackers || []).filter(t => known.has(t))
 }
 
-// The groups the `show` choice keeps. "No upload" needs the figure known: a
-// torrent the client couldn't be asked about hasn't uploaded nothing, it's
-// unknown (P1), so it's in neither.
+// The groups the filter keeps. A title whose figure isn't known passes none of
+// them (P1): a torrent the client couldn't be asked about hasn't uploaded
+// nothing, and an Unknown title hasn't gone unplayed.
 export function filterGroups(groups, filter) {
-  if (filter?.show === 'none') return groups.filter(g => g.yieldKnown && g.yieldBytes === 0)
-  if (filter?.show === 'some') return groups.filter(g => g.yieldBytes > 0)
-  return groups
+  const f = normalizeFilter(filter)
+  const size = rangeBounds(SIZE_FIELD, f.size)
+  if (!isFiltered(f)) return groups
+  return groups.filter(g => {
+    if (f.plays !== 'all' && g.playState !== f.plays) return false
+    if (f.idle > 0 && !(isInt(g.idle) && g.idle >= f.idle * MONTH)) return false
+    if (f.show === 'some' && !(g.yieldBytes > 0)) return false
+    if (f.show === 'none' && !(g.yieldKnown && g.yieldBytes === 0)) return false
+    if (f.show === 'not' && !(g.seedingKnown && !g.seeding)) return false
+    if (size && ((size.lo != null && g.measure < size.lo) || (size.hi != null && g.measure > size.hi))) return false
+    return true
+  })
 }
 
 // The first day the upload history covers when it starts inside the window
@@ -342,7 +421,6 @@ const finishedPct = prefs => (isInt(prefs?.finishedPct) ? prefs.finishedPct : FI
 export function classifyUnit(unit, ctx) {
   const { today, prefs } = ctx
   if (unit.in_plex !== true) return { cls: 'unknown', last: null, note: unit.in_plex === false ? 'not_in_plex' : 'plex_unavailable' }
-  if (unit.kept) return { cls: 'kept', last: lastPlay(unit), note: unit.kept }
   const plays = unit.plays || []
   const pct = finishedPct(prefs)
   const completed = plays.filter(p => (p[1] ?? 0) >= pct)
@@ -352,6 +430,7 @@ export function classifyUnit(unit, ctx) {
   for (const p of plays) if (isInt(p[1]) && (best == null || p[1] > best)) best = p[1]
   const spanDays = span(completed)
   const out = (cls, note = null) => ({ cls, last, note, finished: done, of, best, span: spanDays })
+  if (unit.kept) return out('kept', unit.kept)
   if (completed.length) {
     // Regular first: a show watched all year is also watched every December.
     const lastDone = maxDay(completed)
@@ -375,10 +454,6 @@ export function classifyUnit(unit, ctx) {
     return out(since >= prefs.doneMonths * MONTH ? 'done' : 'recent')
   }
   return out(since >= prefs.abandonedMonths * MONTH ? 'abandoned' : 'inprogress')
-}
-
-function lastPlay(unit) {
-  return maxDay(unit.plays || [])
 }
 
 export function seriesKey(unit) {
@@ -503,13 +578,17 @@ export function buildGroups(data, prefs, filter) {
     const newest = addedDays.length ? Math.max(...addedDays) : regAdded.length ? Math.max(...regAdded) : null
     const ageDays = newest == null ? null : today - newest
     const lasts = us.map(u => u.c.last).filter(isInt)
+    const last = lasts.length ? Math.max(...lasts) : null
+    const files = us.reduce((s, u) => s + (u.files || 0), 0)
     const unknown = us.some(u => u.c.cls === 'unknown')
     const guarded = us.filter(u => pileOf(prefs, u.c.cls) === 'protected')
     const pile = unknown ? 'unknown' : guarded.length || reasons.length ? 'protected' : 'candidate'
     // Held back only by a gate: the row names the gate, since its watch class
     // (Done, Shelf) is a candidate's.
     const gate = pile === 'protected' && !guarded.length ? reasons[0].kind : null
-    const seeders = live.map(r => r.seeders).filter(isInt)
+    // What's said about its seeding is about the trackers whose upload counts.
+    const seeders = counted.map(r => r.seeders).filter(isInt)
+    const seedTimes = counted.map(r => r.seeding_time).filter(isInt)
     return {
       id, units: us, ...groupTitle(us), bytes, held, copies, freed, extra: g.extra || 0,
       regs, live: live.length, gone: regs.filter(r => r.gone).length,
@@ -519,8 +598,16 @@ export function buildGroups(data, prefs, filter) {
       outside: [...new Set(live.filter(r => !counts(r)).map(r => r.tracker).filter(Boolean))],
       onPicked: counted.length > 0,
       yieldBytes, yieldKnown, yieldEstimated, yieldSince: since, yieldSpan: span,
+      seeding: counted.some(r => isSeeding(r.state)), seedingKnown: !regs.some(r => r.unknown),
+      seedOn: [...new Set(counted.map(r => r.tracker).filter(Boolean))],
+      seedDays: seedTimes.length ? Math.floor(Math.max(...seedTimes) / 86400) : null,
       minSeeders: seeders.length ? Math.min(...seeders) : null,
-      ageDays, lastPlay: lasts.length ? Math.max(...lasts) : null,
+      ageDays, lastPlay: last,
+      // Days since the last play, or never played, since it was added.
+      idle: unknown ? null : last != null ? Math.max(0, today - last) : ageDays,
+      playState: unknown ? null : playState(us),
+      // The size it's ranked, filtered and compared by (*Biggest by*).
+      files, measure: prefs.sizeBy === 'file' ? freed / Math.max(1, files) : freed,
       pile, reasons, gate,
       cls: groupClass(us, pile, prefs),
       score: null, keep: null,
@@ -528,6 +615,17 @@ export function buildGroups(data, prefs, filter) {
   })
   scoreCandidates(out.filter(g => g.pile === 'candidate'), prefs, today)
   return out
+}
+
+// The client's states that aren't seeding (`sources.torrent_status` is the
+// scan's rule). A state it didn't give reads as seeding, as a torrent it lists.
+const isSeeding = state => !state || !(/^(paused|stopped|error|missing|downloading)/i.test(state) || /DL$/.test(state))
+
+// A group's plays in a word: every title unplayed, every title finished, or
+// somewhere between.
+function playState(us) {
+  if (us.every(u => !u.plays?.length)) return 'never'
+  return us.every(u => isInt(u.c.finished) && u.c.finished >= u.c.of) ? 'finished' : 'started'
 }
 
 // The class a group is shown under: its most protective unit's, which for a
@@ -564,7 +662,7 @@ export function classTally(groups) {
 }
 
 function scoreCandidates(cands, prefs, today) {
-  const bySize = [...cands].sort((a, b) => a.freed - b.freed)
+  const bySize = [...cands].sort((a, b) => a.measure - b.measure)
   const rank = new Map(bySize.map((g, i) => [g.id, i]))
   const w = prefs.weights
   const total = WEIGHT_KEYS.reduce((s, k) => s + (w[k] || 0), 0)
@@ -587,6 +685,181 @@ export function rankCandidates(groups) {
     .sort((a, b) => (b.score - a.score) || (b.freed - a.freed) || (a.id - b.id))
 }
 
+// ── Against the rest of the library (P17) ────────────────────────────────────
+//
+// A row's badges say what put it on the list, each by where the title stands
+// among every title the page knows (protected ones too), never only among the
+// candidates. A figure is badged when it's in the furthest `STANDS_OUT` percent
+// the way the ranking reads it: the biggest, longest unplayed, lowest upload for
+// its size, oldest. A factor whose weight is off ranks nothing, so it's no
+// badge. Two are badged wherever they stand: how long it's gone unplayed, since
+// its watch class is what made it a candidate, and any factor weighted High,
+// since that's what the list is in order of.
+
+export const STANDS_OUT = 25
+export const FAR_OUT = 10
+const MIN_POOL = 20      // fewer titles than this, and a percentage says nothing
+
+const sorted = xs => xs.filter(isInt).sort((a, b) => a - b)
+const median = xs => (xs.length ? xs[Math.floor((xs.length - 1) / 2)] : null)
+
+// How many of a sorted list are below `v` (or, `orEqual`, at or below it).
+function below(xs, v, orEqual) {
+  let a = 0, b = xs.length
+  while (a < b) { const m = (a + b) >> 1; if (xs[m] < v || (orEqual && xs[m] === v)) a = m + 1; else b = m }
+  return a
+}
+
+// "Among the furthest N%": the share at least as far out as `v`, so titles that
+// tie all read the same. Null when there's too little to compare with.
+function standing(xs, v, lowest = false) {
+  if (xs.length < MIN_POOL || !isInt(v)) return null
+  const n = lowest ? below(xs, v, true) : xs.length - below(xs, v)
+  return { top: Math.max(1, Math.ceil(n / xs.length * 100)), n: xs.length }
+}
+
+const perSize = g => g.yieldBytes / Math.max(1, g.freed)
+
+// Each figure over every group, sorted: pass every group, not the filtered ones.
+export function libraryStats(groups) {
+  const up = groups.filter(g => g.onPicked && g.yieldKnown)
+  return {
+    n: groups.length,
+    size: sorted(groups.map(g => g.measure)),
+    idle: sorted(groups.map(g => g.idle)),
+    age: sorted(groups.map(g => g.ageDays)),
+    rate: sorted(up.map(perSize)),
+    up: sorted(up.map(g => g.yieldBytes)),
+  }
+}
+
+const times = x => (x >= 10 ? String(Math.round(x)) : x.toFixed(1))
+const windowText = (g, prefs, today) => (g.yieldSince != null ? `since ${dayText(g.yieldSince, today)}` : `in ${prefs.window}d`)
+const pickedName = picked => (picked.length === 1 ? picked[0] : 'the trackers picked')
+
+// `[{key, text, stand, far, title}]` for a candidate, the ranking's heaviest
+// factor first. `stand` is where it stands ("biggest 3%") or null, `far` whether
+// that's the furthest `FAR_OUT` percent, and `title` the comparison in full.
+export function badges(g, lib, prefs, today, picked, bytes) {
+  const out = []
+  const add = (key, text, s, word, what) => {
+    const on = s && s.top <= STANDS_OUT
+    out.push({
+      key, text, stand: on ? `${word} ${s.top}%` : null, far: !!on && s.top <= FAR_OUT,
+      title: s ? `${what} ${s.top}% of the ${s.n.toLocaleString()} titles compared.` : undefined,
+    })
+  }
+  const w = prefs.weights
+  const shown = (k, s) => w[k] === 3 || (s && s.top <= STANDS_OUT)
+
+  const idle = standing(lib.idle, g.idle)
+  const never = g.lastPlay == null
+  add('watch', g.idle == null ? 'Never played'
+    : g.idle < 1 ? (never ? 'Never played' : 'Played today')
+    : `${never ? 'Never' : 'Not'} played in ${agoText(g.idle, 0)}`,
+  idle, 'longest', never
+    ? 'Counted from when it was added, as long unplayed as the top'
+    : 'As long unplayed as the top')
+
+  if (w.yield > 0) {
+    if (g.seedingKnown && !g.seeding) {
+      out.push({ key: 'yield', text: picked.length && g.live && !g.onPicked ? `Not on ${pickedName(picked)}` : 'Not seeding', stand: null, far: false })
+    } else if (g.yieldKnown) {
+      const s = standing(lib.rate, perSize(g), true)
+      const zero = g.yieldBytes === 0
+      if (zero || shown('yield', s)) {
+        add('yield', zero ? `No upload ${windowText(g, prefs, today)}`
+          : `${g.yieldEstimated ? '≈' : ''}${bytes(g.yieldBytes)} up ${windowText(g, prefs, today)}`,
+        s, 'lowest', "Its upload for its size is in the bottom")
+      }
+    }
+  }
+  if (w.size > 0) {
+    const s = standing(lib.size, g.measure)
+    const mid = median(lib.size)
+    if (shown('size', s) && mid > 0) {
+      add('size', prefs.sizeBy === 'file' ? `${bytes(g.measure)} a file` : `${times(g.measure / mid)}× typical size`,
+        s, 'biggest', prefs.sizeBy === 'file' ? 'Its size per file is in the top' : 'Its size is in the top')
+    }
+  }
+  // Never played counts from when it was added, so its age is said already.
+  if (w.age > 0 && !never) {
+    const s = standing(lib.age, g.ageDays)
+    if (g.ageDays != null && shown('age', s)) add('age', `Added ${agoText(g.ageDays, 0)} ago`, s, 'oldest', 'In the library as long as the top')
+  }
+  const order = ['watch', 'yield', 'size', 'age']
+  return out.sort((a, b) => ((w[b.key] || 0) - (w[a.key] || 0)) || (order.indexOf(a.key) - order.indexOf(b.key)))
+}
+
+// What a badge is measured against, in a sentence: the library's medians.
+export function typicalText(lib, prefs, bytes) {
+  if (lib.n < MIN_POOL) return null
+  const parts = []
+  const size = median(lib.size), idle = median(lib.idle), up = median(lib.up), age = median(lib.age)
+  if (size != null) parts.push(`is ${bytes(size)}${prefs.sizeBy === 'file' ? ' a file' : ''}`)
+  if (idle != null) parts.push(`has gone ${durationText(idle)} unplayed`)
+  if (up != null) parts.push(`uploaded ${up > 0 ? bytes(up) : 'nothing'} in ${prefs.window} days`)
+  if (age != null) parts.push(`was added ${durationText(age)} ago`)
+  if (!parts.length) return null
+  return `A typical title here ${parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}` : parts[0]}.`
+}
+
+// ── A candidate in a sentence or two (P17) ───────────────────────────────────
+
+const count = (n, word) => `${n.toLocaleString()} ${word}${n === 1 ? '' : 's'}`
+
+// The plays: how far anyone got, and when.
+function playsText(u, today) {
+  const c = u.c
+  const last = isInt(c.last) ? whenText(c.last, today) : null
+  if (last == null) {
+    const added = addedDay(u)
+    return added == null ? "Nobody's played it, and when it was added isn't known."
+      : `Nobody's played it since it was added ${whenText(added, today)}.`
+  }
+  const whole = c.finished >= c.of
+  if (u.service === 'sonarr') {
+    return `${whole ? 'Every episode' : `${Math.min(c.finished ?? 0, c.of)} of ${count(c.of, 'episode')}`} finished, last played ${last}.`
+  }
+  return whole ? `Watched to the end, last played ${last}.`
+    : `Started but not finished${isInt(c.best) ? ` (${c.best}% in)` : ''}, last played ${last}.`
+}
+
+// When it was added. A file newer than the last play replaced the one that was
+// watched (an upgrade, a title added again), which is said, or "last played in
+// March, added in May" reads as a mistake. A title never played has it already.
+function addedText(g, u, today) {
+  if (g.lastPlay == null || g.ageDays == null) return null
+  const day = today - g.ageDays
+  const when = whenText(day, today)
+  const what = day <= g.lastPlay || when === whenText(g.lastPlay, today) ? 'Added'
+    : u.service === 'sonarr' ? 'Its newest file was added' : 'This copy was added'
+  return `${what} ${when}.`
+}
+
+// Its torrents: where they seed, for how long, with how many seeders, and what
+// they uploaded in the window.
+function seedText(g, prefs, today, picked, bytes) {
+  if (!g.seedingKnown) return null
+  if (!g.onPicked) return `It isn't seeding${picked.length && g.live ? ` on ${pickedName(picked)}` : ''}.`
+  const many = g.seedOn.length > 1
+  const on = many ? ` on ${count(g.seedOn.length, 'tracker')}` : g.seedOn.length ? ` on ${g.seedOn[0]}` : ''
+  const long = g.seedDays != null ? ` ${g.seeding ? 'for' : 'after seeding'} ${durationText(g.seedDays)}` : ''
+  const peers = g.minSeeders == null ? ''
+    : many ? ` with ${g.minSeeders.toLocaleString()} or more seeders on each` : ` with ${count(g.minSeeders, 'seeder')}`
+  const up = !g.yieldKnown ? '' : `, and uploaded ${g.yieldBytes > 0 ? `${g.yieldEstimated ? 'about ' : ''}${bytes(g.yieldBytes)}` : 'nothing'} ${
+    g.yieldSince != null ? `since ${dayText(g.yieldSince, today)}` : `in the last ${prefs.window} days`}`
+  return `${g.seeding ? "It's been seeding" : "It's stopped"}${on}${long}${peers}${up}.`
+}
+
+// `g`'s summary. A group of several seasons is told by the one it's shown under.
+export function summaryText(g, prefs, today, picked, bytes) {
+  const u = g.units.find(x => x.c.cls === g.cls) || g.units[0]
+  const plays = playsText(u, today)
+  const of = g.units.length > 1 && u.service === 'sonarr' ? `${seasonLabel([u.season])}: ${plays}` : plays
+  return [of, addedText(g, u, today), seedText(g, prefs, today, picked, bytes)].filter(Boolean).join(' ')
+}
+
 // `YYYY-MM-DD` as an epoch day.
 export function isoDay(iso) {
   const t = Date.parse(`${iso}T00:00:00Z`)
@@ -599,7 +872,7 @@ export function agoText(today, day) {
   const d = Math.max(0, today - day)
   if (d < 1) return 'today'
   if (d < 60) return `${d}d`
-  if (d < 730) return `${Math.floor(d / MONTH)}mo`
+  if (d < 731) return `${Math.floor(d / MONTH)}mo`   // 730 days is 1.998 years
   return `${Math.floor(d / 365.25)}y`
 }
 
@@ -610,4 +883,21 @@ export function dayText(day, today) {
   const m = MONTH_NAMES[d.getUTCMonth()].slice(0, 3)
   const sameYear = isInt(today) && new Date(today * 86400000).getUTCFullYear() === d.getUTCFullYear()
   return sameYear ? `${m} ${d.getUTCDate()}` : `${m} ${d.getUTCDate()}, ${d.getUTCFullYear()}`
+}
+
+// How long a number of days is, in words: "12 days", "14 months", "2 years".
+export function durationText(days) {
+  if (days < 1) return 'less than a day'
+  if (days < 60) return count(Math.floor(days), 'day')
+  if (days < 731) return count(Math.floor(days / MONTH), 'month')
+  return count(Math.floor(days / 365.25), 'year')
+}
+
+// When an epoch day was, in a sentence: "today", "12 days ago", "in March 2025".
+export function whenText(day, today) {
+  const d = Math.max(0, today - day)
+  if (d < 1) return 'today'
+  if (d < 60) return `${count(d, 'day')} ago`
+  const [y, , m] = ymd(day)
+  return `in ${MONTH_NAMES[m]} ${y}`
 }

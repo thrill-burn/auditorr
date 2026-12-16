@@ -1093,11 +1093,10 @@ said under the row.
 Every movie and season gets a watch class, and the class decides its pile.
 These are the defaults; [Watch classes](#watch-classes) changes them.
 
-- **Candidates**, ranked. Each says why it's here, in a sentence under it
-  (*Played to 28%, short of the 85% that counts as finished, and nobody's
-  played it for 3 months or more*): *Abandoned* (started, not finished,
-  untouched for 3 months), *Done* (finished, not played again in 6 months) or
-  *Shelf* (never played, added over 60 days ago).
+- **Candidates**, ranked: *Abandoned* (started, not finished, untouched for 3
+  months), *Done* (finished, not played again in 6 months) or *Shelf* (never
+  played, added over 60 days ago). [What a candidate says](#what-a-candidate-says)
+  is below.
 - **Protected**, each with its reason, never ranked:
   - *Kept*: a Plex label or a Sonarr/Radarr tag you chose (`keep` by default).
   - *Regular*: finished plays spread over weeks, the latest in the last 6
@@ -1111,8 +1110,8 @@ These are the defaults; [Watch classes](#watch-classes) changes them.
   - *Seed time owed*: a tracker's minimum seed time, set per tracker in
     Settings, isn't met yet.
   - *Last seeders*: two seeders or fewer, counting you, so deleting it could
-    leave the torrent with no seeders at all. *Watch classes* changes the
-    number, and 0 turns it off.
+    leave the torrent with no seeders at all. *Last seeders*, under
+    *Seed-first*, changes the number, and 0 turns it off.
 - **Unknown**: Plex couldn't place the title, or the watch history couldn't
   be read. A title Prune can't read plays for is **never** a candidate:
   "couldn't tell" is not "never watched". A movie is placed by its files, and
@@ -1123,18 +1122,50 @@ These are the defaults; [Watch classes](#watch-classes) changes them.
   were found in Plex, how many plays matched a title (and how many of those
   only Plex's history had), and how many name something Plex no longer lists.
 
+### What a candidate says
+
+Three lines: the title, with its class and what deleting it frees; badges for
+what put it on the list; and the same in a sentence or two.
+
+A badge gives a fact and, where the title stands out, where it stands among
+every title in your library, protected ones included:
+
+- *Not played in 2y · longest 4%*: only 4% of your titles have gone unplayed
+  as long. A title nobody ever played counts from when it was added.
+- *No upload in 90d · lowest 12%*: its upload for its size, against every title
+  with a torrent. *Not seeding* when it has none.
+- *4.2× typical size · biggest 3%*: against the middle title of your library.
+- *Added 3y ago · oldest 8%*.
+
+Size, upload and age are badged when a title is in the furthest quarter of your
+library, and the percentage is in color in the furthest tenth. How long it's
+gone unplayed is always there, and so is whatever the ranking weighs most, so
+you can compare down the list. The line above the list gives your library's
+typical title to compare with. Hover a badge for the comparison in full, and
+the class for the rule that put the title in it. A library of fewer than 20
+titles is too small to compare, so its badges give the facts alone.
+
 ### Ranking
 
 *Rank by* weighs four things against each other: the space a row frees, how
-little it's watched, how little it uploaded in the window you pick, and how
-long it's been in the library.
+little it's watched, how little it uploaded, and how long it's been in the
+library. Each ranking shows only the options that are about it:
 
-| Preset | Puts first |
-| --- | --- |
-| **Watched & done** (default) | What nobody watches any more |
-| **Seed-first** | What isn't earning; anything uploading stays down the list |
-| **Space saver** | The biggest, with watching and upload still counted |
-| **Custom** | Your own weight for each, Off to High |
+| Rank by | Puts first | Its options |
+| --- | --- | --- |
+| **Watched** (default) | What nobody watches any more | *Show* (never played, not finished, finished), *Not played for*, *Watch classes* |
+| **Seed-first** | What isn't earning; anything uploading stays down the list | *Upload over*, *Upload on*, *Show* (some upload, no upload, not seeding), *Last seeders*, *Seed time owed* |
+| **Space saver** | The biggest, with watching and upload still counted | *Biggest by* (the whole title, or its average file), *Size range* |
+| **Custom** | Your own weight for each, Off to High | All of them |
+
+**An option you can't see isn't applied.** A filter set under *Seed-first*
+doesn't narrow *Watched*; it's still there when you go back. Outside *Seed-first*
+and *Custom*, upload is counted on every tracker over 90 days. What protects a
+title is different: the watch classes you protect, *Last seeders* and your
+trackers' minimum seed times hold in every ranking.
+
+*Biggest by: Per file* ranks by the average file, so one oversized film comes
+before a long season of small episodes, and *Size range* then measures that too.
 
 Upload is counted over 7, 30, 90, 180 or 365 days (*Upload over*), on every
 tracker or on the ones you pick (*Upload on*). auditorr starts recording each
@@ -1152,17 +1183,20 @@ worked out from what the client does keep:
 The first scan also notes each torrent's last activity once, so a torrent that
 was idle for months and then picks up a peer still counts as idle before then.
 
-**Show** narrows the list by that upload: *No upload* keeps the titles that
-uploaded nothing on the picked trackers in the window (a title not seeded
-there at all included), *Some upload* the rest. A title whose torrent the
-client couldn't be asked about is in neither, since its upload isn't known.
+**Show**, under *Seed-first*, narrows the list by that upload: *No upload* keeps
+the titles that uploaded nothing on the picked trackers in the window (a title
+not seeded there at all included), *Some upload* the rest, and *Not seeding*
+only those with no torrent seeding there. A title whose torrent the client
+couldn't be asked about is in none of them, since its upload isn't known. In
+the same way, an *Unknown* title is left out of *Watched*'s filters, and the
+page says how many were.
 
 Hover a row's rank for its score and how each of the four made it up.
 Nothing is selected for you.
 
 ### Watch classes
 
-*Watch classes*, under the ranking controls, lists every class in the order a
+*Watch classes*, under *Watched* and *Custom*, lists every class in the order a
 title is tested against them (it takes the first that fits), with its rule,
 how many movies and seasons are in it now, and its **prune priority**:
 
@@ -1170,8 +1204,8 @@ how many movies and seasons are in it now, and its **prune priority**:
 - **Low**, **Normal** and **High** make it a candidate. A higher priority
   ranks sooner, and within a class, the longer nobody's played a title (or,
   never played, the longer it's been in the library), the sooner it ranks.
-  How much the priority counts against size, upload and age is *Watch
-  history*'s weight in *Rank by*.
+  How much the priority counts against size, upload and age is the ranking's:
+  high in *Watched*, low in *Seed-first* and *Space saver*, yours in *Custom*.
 
 By default *Abandoned* is High, *Done* and *Shelf* Normal, and the rest Never.
 If what you'd delete first is a show nobody started, set *Shelf* to High; if
@@ -1183,13 +1217,11 @@ Each rule's numbers are set where the rule says them: how many months make a
 title *Done* or *Abandoned*, how long a title is *New*, the span that makes a
 show *Regular*. **A play counts as finished at 85%** of it by default (it's
 Tautulli's own default); Plex's history only lists plays it counted as
-watched. Under the classes, *Also held back* lists the three things that
-protect a title whatever its class, with how many each holds.
-*Put the classes back to their defaults* undoes every change here.
+watched. *Put the classes back to their defaults* undoes every change here.
 
-Your ranking choices are kept in your browser. The trackers picked and *Show*
-are kept only until you close the tab, so a filter left from last week never
-hides a title.
+Your ranking choices are kept in your browser. The trackers picked and every
+filter are kept only until you close the tab, so one left from last week never
+hides a title. While a filter is on, the page says how many titles it's showing.
 
 ## Deleting torrents safely
 

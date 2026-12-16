@@ -5990,8 +5990,7 @@ def _prune_build(cfg, phase):
                          'estimated': live_rows is not None},
         'trackers':     trackers,
         'tracker_rules': {t: rules[t] for t in trackers if t in rules},
-        'units':        prune.unit_rows(row, titles, per,
-                                        {c['id']: link_base(c) for c in normalize_arr_connections(cfg)}),
+        'units':        prune.unit_rows(row, titles, per),
         'groups':       groups,
     }
 

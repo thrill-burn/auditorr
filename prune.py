@@ -914,27 +914,20 @@ def torrent_facts(row, live_rows, points, today, windows=UPLOAD_WINDOWS, baselin
     return out, first
 
 
-def unit_rows(row, titles, watch_per, links=None):
-    """The page's unit list: the row's facts, the arr's title and the watch join.
-
-    `links` is `{connection id: arr.link_base(conn)}`: each unit's link to its
-    title in the arr is built here from it, as Triage builds its own."""
+def unit_rows(row, titles, watch_per):
+    """The page's unit list: the row's facts, the arr's title and the watch join."""
     by_title = {(t.get('connection_id'), t.get('service'), t.get('arr_id')): t
                 for t in titles or []}
-    links = links or {}
     out = []
     for i, u in enumerate(row.get('units') or []):
         conn_id, service, arr_id, season, bytes_, files, held, seeded, copies, added, group = u
         t = by_title.get((conn_id, service, arr_id)) or {}
         w = watch_per[i] if watch_per is not None else None
-        base = links.get(conn_id)
-        link = (base + ('/movie/' if service == 'radarr' else '/series/')
-                + str(t.get('title_slug') or arr_id)) if base else None
         out.append({
             'service': service, 'connection_id': conn_id, 'arr_id': arr_id, 'season': season,
             'title': t.get('title') or None, 'year': t.get('year'),
             'status': t.get('status') or None,
-            'monitored': t.get('monitored') if t else None, 'link': link,
+            'monitored': t.get('monitored') if t else None,
             'bytes': bytes_, 'files': files, 'held': held, 'seeded': seeded, 'copies': copies,
             'added': added, 'group': group,
             'in_plex': None if w is None else w['in_plex'],

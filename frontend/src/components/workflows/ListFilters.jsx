@@ -90,14 +90,15 @@ function RangeInput({ value, onChange, placeholder, label, problem }) {
   )
 }
 
-function RangeFilter({ field, value, onChange }) {
+// `bare` leaves the label out, for a page that puts its own beside it (Prune).
+export function RangeFilter({ field, value, onChange, bare = false }) {
   const set = patch => onChange({ ...value, ...patch })
   const active = !!rangeBounds(field, value)
   const errors = rangeErrors(value)
   const units = field.units ? Object.entries(field.units).map(([v, u]) => ({ value: v, label: u.label })) : null
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: 6 }} title={field.hint}>
-      <span style={{ ...DIM, color: active ? 'var(--accent)' : 'var(--text-dim)' }}>{field.label}:</span>
+      {!bare && <span style={{ ...DIM, color: active ? 'var(--accent)' : 'var(--text-dim)' }}>{field.label}:</span>}
       <RangeInput label={field.label} value={value.min} onChange={min => set({ min })} placeholder="min" problem={errors.min} />
       <span style={DIM}>–</span>
       <RangeInput label={field.label} value={value.max} onChange={max => set({ max })} placeholder="max" problem={errors.max} />

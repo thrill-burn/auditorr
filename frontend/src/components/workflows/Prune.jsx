@@ -3,13 +3,15 @@ import { api } from '../../api'
 import { formatBytes } from '../../utils'
 import {
   WorkflowPage, WorkflowHeader, EmptyState, WorkflowError, WorkflowWarning, Segmented, Button,
-  StatBox, Dot, ITEM_TITLE, SectionHeading, Disclosure, Spinner, SpinKeyframes, useAuditComplete,
+  StatBox, Dot, ITEM_TITLE, SectionHeading, Disclosure, Spinner, SpinKeyframes, useAuditComplete, tint,
 } from './shared'
+import { RangeFilter } from './ListFilters'
 import {
-  readPrefs, writePrefs, withPreset, withWeight, buildGroups, rankCandidates,
-  readFilter, writeFilter, filterGroups, pickedTrackers, uploadSince, uploadEstimatedBefore,
-  withClassLevel, classesAtDefaults, withClassDefaults, classTally, levelOf, pileOf, seasonLabel,
-  PRESETS, WEIGHT_KEYS, WINDOWS, THRESHOLDS, CLASSES, CLASS_KEYS, GATES, agoText, dayText,
+  readPrefs, writePrefs, withPreset, withWeight, buildGroups, rankCandidates, sectionsOf, inUse,
+  readFilter, writeFilter, filterGroups, isFiltered, onWatch, withoutFilters, pickedTrackers,
+  uploadSince, uploadEstimatedBefore, withClassLevel, classesAtDefaults, withClassDefaults, classTally,
+  levelOf, pileOf, seasonLabel, libraryStats, badges, typicalText, summaryText,
+  PRESETS, WEIGHT_KEYS, WINDOWS, IDLE_MONTHS, THRESHOLDS, CLASSES, CLASS_KEYS, GATES, SIZE_FIELD, agoText, dayText,
 } from './pruneRules'
 
 // ── Prune (PRUNE, prompts/active/PRUNE.md) ───────────────────────────────────
@@ -64,7 +66,11 @@ function weightsText(weights) {
 
 // ── Small pieces ─────────────────────────────────────────────────────────────
 
-const ROW_LABEL = { fontSize: 'var(--font-base)', fontWeight: 600, color: 'var(--text)', minWidth: 120 }
+const ROW_LABEL = { fontSize: 'var(--font-base)', fontWeight: 600, color: 'var(--text)' }
+// The label column, and the options' own, narrower by their indent (`RankOptions`)
+// so every control starts on one line.
+const LABEL_W = 140
+const INDENT = 19
 const CAPTION = { fontSize: 'var(--font-sm)', color: 'var(--text-dim)', lineHeight: 1.5 }
 const READOUT = { fontSize: 'var(--font-sm)', fontFamily: 'var(--mono)', color: 'var(--text-dim)' }
 
@@ -89,12 +95,21 @@ function NumberInput({ value, onChange, min, max, width = 72, ariaLabel, small =
   )
 }
 
-function Row({ label, children, hint }) {
+// `sub` is a ranking's own option, under *Rank by*: indented with a lighter
+// label and the smaller control height. `head` is a Custom section's, indented
+// but as strong as *Rank by*. A hint too long for the line wraps under the
+// control, not under the label.
+function Row({ label, children, hint, sub = false, head = false }) {
+  const h = sub || head ? 'var(--control-h)' : 'var(--control-h-lg)'
   return (
-    <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-      <span style={ROW_LABEL}>{label}</span>
-      {children}
-      {hint && <span style={CAPTION}>{hint}</span>}
+    <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12 }}>
+      <div style={{ ...ROW_LABEL, ...(sub ? { fontWeight: 500, color: 'var(--text-dim)' } : null), width: sub || head ? LABEL_W - INDENT : LABEL_W, flexShrink: 0, minHeight: h, display: 'flex', alignItems: 'center' }}>
+        {label}
+      </div>
+      <div style={{ flex: 1, minWidth: 0, minHeight: h, display: 'flex', alignItems: 'center', gap: '4px 12px', flexWrap: 'wrap' }}>
+        {children}
+        {hint && <span style={CAPTION}>{hint}</span>}
+      </div>
     </div>
   )
 }
@@ -152,37 +167,55 @@ function reasonText(r) {
 // The picked trackers as a readout names them: one by name, several by count.
 const pickedText = picked => (picked.length === 1 ? picked[0] : `${picked.length} trackers`)
 
-function GroupRow({ g, rank, today, prefs, picked, last }) {
-  const windowDays = prefs.window
-  const shownUnit = g.units.find(u => u.c.cls === g.cls) || g.units[0]
-  const c = shownUnit.c
-  const label = g.gate ? GATES[g.gate] : CLASSES[g.cls]?.label || g.cls
-  const color = PILE_COLOR[g.pile]
-  const link = g.units[0].link
-  const service = g.units[0].service
+// What made a candidate one, each as where it stands in the library (P17). A
+// badge can't be clicked, so it's a pill, and it takes no hue of its own: the
+// furthest out are told by a brighter comparison, and by the number it says.
+function Badge({ b }) {
+  return (
+    <span title={b.title} style={{
+      display: 'inline-flex', alignItems: 'baseline', gap: 7, padding: '2px 10px', borderRadius: 'var(--r-pill)',
+      background: 'var(--surface3)', fontSize: 'var(--font-sm)', lineHeight: 1.5, whiteSpace: 'nowrap', color: 'var(--text)',
+    }}>
+      {b.text}
+      {b.stand && (
+        <span style={{ color: b.far ? ACCENT : 'var(--text-dim)', fontWeight: b.far ? 600 : 400 }}>{b.stand}</span>
+      )}
+    </span>
+  )
+}
 
-  const watched = g.lastPlay != null ? `watched ${agoText(today, g.lastPlay)} ago` : 'never watched'
-  const readouts = [watched]
-  if (g.ageDays != null) readouts.push(`added ${agoText(today, today - g.ageDays)} ago`)
+// A row that isn't a candidate says the same facts plainly: nothing flagged it.
+function readouts(g, today, prefs, picked) {
+  const out = [g.lastPlay != null ? `watched ${agoText(today, g.lastPlay)} ago` : 'never watched']
+  if (g.ageDays != null) out.push(`added ${agoText(today, today - g.ageDays)} ago`)
   if (g.live) {
     if (picked.length && !g.onPicked) {
-      readouts.push(`not on ${picked.length === 1 ? picked[0] : 'the trackers picked'}`)
+      out.push(`not on ${picked.length === 1 ? picked[0] : 'the trackers picked'}`)
     } else {
       const on = picked.length ? ` on ${pickedText(picked)}` : ''
-      readouts.push(`${g.yieldEstimated ? '≈' : ''}${formatBytes(g.yieldBytes)} up${on} ${g.yieldSince != null ? `since ${dayText(g.yieldSince, today)}` : `in ${windowDays}d`}`)
+      out.push(`${g.yieldEstimated ? '≈' : ''}${formatBytes(g.yieldBytes)} up${on} ${g.yieldSince != null ? `since ${dayText(g.yieldSince, today)}` : `in ${prefs.window}d`}`)
     }
-    if (g.minSeeders != null) readouts.push(plural(g.minSeeders, 'seeder'))
+    if (g.minSeeders != null) out.push(plural(g.minSeeders, 'seeder'))
   } else if (!g.regs.length) {
-    readouts.push('not seeding')
+    out.push('not seeding')
   }
+  return out
+}
 
-  const notes = []
-  let why = classWhy(c, shownUnit, prefs)
-  // Several seasons: say which one the class is for. Held back by a gate: the
-  // label names the gate, so the sentence names the class.
+// Three lines: the title, what stands out about it, and that in a sentence.
+function GroupRow({ g, rank, today, prefs, picked, lib, last }) {
+  const candidate = g.pile === 'candidate'
+  const shownUnit = g.units.find(u => u.c.cls === g.cls) || g.units[0]
+  const label = g.gate ? GATES[g.gate] : CLASSES[g.cls]?.label || g.cls
+
+  // The class's own rule, with its numbers. Several seasons: say which one the
+  // class is for. Held back by a gate: the label names the gate, so the
+  // sentence names the class.
+  let why = classWhy(shownUnit.c, shownUnit, prefs)
   if (why && g.units.length > 1 && shownUnit.service === 'sonarr') why = `${seasonLabel([shownUnit.season])}: ${why}`
   if (why && g.gate) why = `${CLASSES[g.cls]?.label || g.cls}. ${why}`
-  if (why) notes.push(why)
+
+  const notes = candidate ? [summaryText(g, prefs, today, picked, formatBytes)] : why ? [why] : []
   for (const r of g.reasons) notes.push(reasonText(r))
   if (g.held > 0) notes.push(`${formatBytes(g.held)} would stay: another link outside this title holds it.`)
   if (g.copies > 0) notes.push(`Dedupe can link ${plural(g.copies, 'copy', 'copies')} of it without deleting anything.`)
@@ -190,9 +223,10 @@ function GroupRow({ g, rank, today, prefs, picked, last }) {
   if (g.outside.length && g.onPicked) notes.push(`Also on ${g.outside.join(', ')}, which the upload above leaves out.`)
   if (g.units.length > 1 && g.others.length === 0 && g.sub) notes.push('One torrent holds these seasons, so they go together.')
   if (g.others.length) notes.push(`One torrent holds these titles, so they go together: ${[g.title, ...g.others].join(', ')}.`)
+  const indent = { paddingLeft: rank != null ? 36 : 0 }
 
   return (
-    <div data-prune-row style={{ padding: '10px 14px', borderBottom: last ? 'none' : '1px solid var(--border)', display: 'flex', flexDirection: 'column', gap: 4 }}>
+    <div data-prune-row style={{ padding: '11px 14px', borderBottom: last ? 'none' : '1px solid var(--border)', display: 'flex', flexDirection: 'column', gap: candidate ? 6 : 4 }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
         {rank != null && (
           <span style={{ ...READOUT, minWidth: 26, textAlign: 'right' }} title={scoreTitle(g, prefs)}>{rank}</span>
@@ -203,30 +237,29 @@ function GroupRow({ g, rank, today, prefs, picked, last }) {
         </span>
         {g.sub && <span style={READOUT}>{g.sub}</span>}
         {g.others.length > 0 && <span style={CAPTION}>and {plural(g.others.length, 'more title')}</span>}
-        {link && (
-          <Button size="chip" tone={service === 'radarr' ? 'var(--yellow)' : 'var(--blue)'}
-            href={link} target="_blank" rel="noopener noreferrer">
-            {service} ↗
-          </Button>
-        )}
         <span style={{ flex: 1 }} />
-        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 'var(--font-sm)', color, flexShrink: 0 }}>
-          <Dot color={color} />{label}
+        <span title={candidate ? why || undefined : undefined}
+          style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 'var(--font-sm)', color: PILE_COLOR[g.pile], flexShrink: 0 }}>
+          <Dot color={PILE_COLOR[g.pile]} />{label}
         </span>
         <span style={{ ...READOUT, color: 'var(--text)', minWidth: 84, textAlign: 'right', flexShrink: 0 }}
           title="What deleting it frees: its library files and its torrents' own, less anything another link keeps">
           {formatBytes(g.freed)}
         </span>
       </div>
-      <div style={{ ...READOUT, paddingLeft: rank != null ? 36 : 0 }}>{readouts.join(' · ')}</div>
-      {notes.length > 0 && (
-        <div style={{ ...CAPTION, paddingLeft: rank != null ? 36 : 0 }}>{notes.join(' ')}</div>
+      {candidate ? (
+        <div data-prune-badges style={{ ...indent, display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+          {badges(g, lib, prefs, today, picked, formatBytes).map(b => <Badge key={b.key} b={b} />)}
+        </div>
+      ) : (
+        <div style={{ ...READOUT, ...indent }}>{readouts(g, today, prefs, picked).join(' · ')}</div>
       )}
+      {notes.length > 0 && <div style={{ ...CAPTION, ...indent }}>{notes.join(' ')}</div>}
     </div>
   )
 }
 
-function Pile({ title, color, meta, desc, groups, ranked, today, prefs, picked }) {
+function Pile({ title, color, meta, desc, groups, ranked, today, prefs, picked, lib }) {
   const [all, setAll] = useState(false)
   if (!groups.length) return null
   const shown = all ? groups : groups.slice(0, SHOWN)
@@ -236,7 +269,7 @@ function Pile({ title, color, meta, desc, groups, ranked, today, prefs, picked }
       <div style={{ background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 'var(--rl)', boxShadow: 'var(--elev-1)', overflow: 'hidden' }}>
         {shown.map((g, i) => (
           <GroupRow key={g.id} g={g} rank={ranked ? i + 1 : null} today={today} prefs={prefs}
-            picked={picked} last={i === shown.length - 1} />
+            picked={picked} lib={lib} last={i === shown.length - 1} />
         ))}
       </div>
       {groups.length > shown.length && (
@@ -250,8 +283,7 @@ function Pile({ title, color, meta, desc, groups, ranked, today, prefs, picked }
 //
 // Every class in the order a movie or season is tested against them, each with
 // its rule, the numbers that set it (edited where the rule says them), how
-// much of the library is in it, and its prune priority. Then the gates, which
-// hold a title back whatever its class.
+// much of the library is in it, and its prune priority.
 
 const RULE = { fontSize: 'var(--font-base)', color: 'var(--text-dim)', lineHeight: 1.6 }
 // Each row is a grid of its own, so the columns are fixed widths: the last is
@@ -294,18 +326,14 @@ function ClassTable({ prefs, setPrefs, tally }) {
   const head = { ...CAPTION, fontWeight: 600 }
   const line = { display: 'grid', gridTemplateColumns: COLS, columnGap: 16, alignItems: 'center', padding: '6px 0', borderTop: '1px solid var(--border)' }
   const pileColor = cls => PILE_COLOR[pileOf(prefs, cls)]
-  const gateRows = [
-    ['hnr', <>A torrent of it hasn't seeded as long as its tracker asks. Each tracker's minimum is set in Settings.</>],
-    ['seeders', <>A torrent of it has {field('lastSeeders', 'seeders')} or fewer, counting you, so deleting it could leave none. 0 turns this off.</>],
-    ['client', <>The torrent client didn't answer, so its seed time can't be checked.</>],
-  ]
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
       <div style={{ ...CAPTION, fontSize: 'var(--font-base)', maxWidth: 820 }}>
-        Each movie or season takes the first class below that fits. A class whose priority is Never is protected.
-        The others are candidates: the higher the priority, the sooner they rank, and within a class, the longer
-        nobody's played a title (or, never played, the longer it's been in the library). How much the priority
-        counts against size, upload and age is Watch history's weight in Rank by.
+        Each movie or season takes the first class below that fits. A class whose priority is Never is protected,
+        in every ranking. The others are candidates: the higher the priority, the sooner they rank, and within a
+        class, the longer nobody's played a title (or, never played, the longer it's been in the library). How much
+        the priority counts against size, upload and age is the ranking's: high in Watched, low in Seed-first and
+        Space saver, and yours to set in Custom.
       </div>
       <div style={{ ...RULE, display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8, minHeight: 'var(--control-h)' }}>
         <span>A play counts as finished at</span>
@@ -323,7 +351,7 @@ function ClassTable({ prefs, setPrefs, tally }) {
           </div>
           {Object.keys(CLASSES).map(k => (
             <div key={k} style={line}>
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, ...ROW_LABEL, minWidth: 0 }}>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, ...ROW_LABEL }}>
                 <Dot color={pileColor(k)} />{CLASSES[k].label}
               </span>
               <span style={RULE}><ClassRule cls={k} prefs={prefs} field={field} /></span>
@@ -334,22 +362,6 @@ function ClassTable({ prefs, setPrefs, tally }) {
                     <Segmented label={`${CLASSES[k].label} prune priority`} value={levelOf(prefs, k)}
                       options={LEVEL_OPTIONS} onChange={v => setPrefs(withClassLevel(prefs, k, v))} />
                   </span>}
-            </div>
-          ))}
-          <div style={{ ...line, borderTop: 'none', paddingTop: 14 }}>
-            <span style={head}>Also held back</span>
-            <span style={head}>Whatever its class, when</span>
-            <span style={head}>Titles</span>
-            <span />
-          </div>
-          {gateRows.map(([k, rule]) => (
-            <div key={k} style={line}>
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, ...ROW_LABEL, minWidth: 0 }}>
-                <Dot color={PILE_COLOR.protected} />{GATES[k]}
-              </span>
-              <span style={RULE}>{rule}</span>
-              <span style={READOUT}>{tally.gates[k].toLocaleString()}</span>
-              <span style={CAPTION}>Protected</span>
             </div>
           ))}
         </div>
@@ -370,6 +382,134 @@ function classSummary(prefs) {
   return `Candidates: ${listText(cands.map(k => `${CLASSES[k].label} (${LEVEL_LABEL[levelOf(prefs, k)].toLowerCase()})`))}. Every other class is protected.`
 }
 
+// ── Each ranking's options (P17) ─────────────────────────────────────────────
+//
+// Only what the ranking is about: Watched shows the watch history's, Seed-first
+// the upload's and seeding's, Space saver the size's, and Custom all four, each
+// under its weight. `pruneRules.SECTIONS` is the list, and `inUse` is what keeps
+// an option that isn't shown from being applied.
+
+const monthsLabel = m => (m === 0 ? 'Any' : m < 12 ? `${m}mo` : `${m / 12}y`)
+const IDLE_OPTIONS = IDLE_MONTHS.map(m => ({ value: m, label: monthsLabel(m) }))
+const PLAYS_OPTIONS = [
+  { value: 'all', label: 'Every title' }, { value: 'never', label: 'Never played' },
+  { value: 'started', label: 'Not finished' }, { value: 'finished', label: 'Finished' },
+]
+const UPLOAD_OPTIONS = [
+  { value: 'all', label: 'Every title' }, { value: 'some', label: 'Some upload' },
+  { value: 'none', label: 'No upload' }, { value: 'not', label: 'Not seeding' },
+]
+
+function WatchOptions({ prefs, setPrefs, filter, setFilter, tally }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <>
+      <Row sub label="Show">
+        <Segmented label="Show titles by plays" value={filter.plays} options={PLAYS_OPTIONS}
+          onChange={v => setFilter({ ...filter, plays: v })} />
+      </Row>
+      <Row sub label="Not played for" hint="Never played counts from when it was added.">
+        <Segmented label="Not played for" value={filter.idle} options={IDLE_OPTIONS}
+          onChange={v => setFilter({ ...filter, idle: v })} />
+      </Row>
+      <Row sub label={<div><Disclosure open={open} onClick={() => setOpen(o => !o)}>Watch classes</Disclosure></div>}
+        hint={open ? null : classSummary(prefs)} />
+      {open && <ClassTable prefs={prefs} setPrefs={setPrefs} tally={tally} />}
+    </>
+  )
+}
+
+function UploadOptions({ prefs, setPrefs, filter, setFilter, tally, data, picked, onNavigate }) {
+  const trackers = data.trackers || []
+  const since = uploadSince(data, prefs.window)
+  const estBefore = uploadEstimatedBefore(data, prefs.window)
+  const minimums = Object.values(data.tracker_rules || {}).some(r => r.min_seed_days > 0)
+  return (
+    <>
+      <Row sub label="Upload over"
+        hint={since != null ? `Upload history starts ${dayText(since, data.today)}, so the window reaches back only that far.`
+          : estBefore != null ? `Upload history starts ${dayText(estBefore, data.today)}. Earlier upload is estimated from each torrent's lifetime average (marked ≈), and a torrent idle since before the window counts none.`
+          : null}>
+        <Segmented mono label="Upload window" value={prefs.window}
+          options={WINDOWS.map(d => ({ value: d, label: `${d}d` }))}
+          onChange={v => setPrefs({ ...prefs, window: v })} />
+      </Row>
+      {trackers.length > 1 && (
+        <Row sub label="Upload on">
+          <Segmented multiple allLabel="All trackers" label="Trackers whose upload counts"
+            value={picked} options={trackers.map(t => ({ value: t, label: t }))}
+            onChange={v => setFilter({ ...filter, trackers: v })} />
+        </Row>
+      )}
+      <Row sub label="Show">
+        <Segmented label="Show titles by upload" value={filter.show} options={UPLOAD_OPTIONS}
+          onChange={v => setFilter({ ...filter, show: v })} />
+      </Row>
+      <Row sub label="Last seeders"
+        hint={`seeders or fewer, counting you, protects a title. ${tally.gates.seeders.toLocaleString()} held back. 0 turns it off.`}>
+        <NumberInput small value={prefs.lastSeeders} min={THRESHOLDS.lastSeeders[1]} max={THRESHOLDS.lastSeeders[2]} width={64}
+          ariaLabel="Last seeders" onChange={v => setPrefs({ ...prefs, lastSeeders: Math.round(v) })} />
+      </Row>
+      <Row sub label="Seed time owed">
+        <span style={CAPTION}>
+          {minimums ? `${plural(tally.gates.hnr, 'title')} held back until ${tally.gates.hnr === 1 ? 'it has' : 'they have'} seeded as long as ${tally.gates.hnr === 1 ? 'its' : 'their'} tracker asks.`
+            : 'No tracker has a minimum seed time set, so none is checked.'}
+        </span>
+        <Button size="sm" variant="ghost" onClick={() => onNavigate({ tab: 'config', section: 'media_server' })}>
+          {minimums ? 'Change the minimums' : 'Set minimums'}
+        </Button>
+      </Row>
+    </>
+  )
+}
+
+function SizeOptions({ prefs, setPrefs, filter, setFilter }) {
+  const perFile = prefs.sizeBy === 'file'
+  return (
+    <>
+      <Row sub label="Biggest by"
+        hint={perFile ? 'The average file, so one oversized film outranks a long season of small episodes.'
+          : 'Everything deleting the title would free.'}>
+        <Segmented label="Biggest by" value={prefs.sizeBy}
+          options={[{ value: 'title', label: 'Whole title' }, { value: 'file', label: 'Per file' }]}
+          onChange={v => setPrefs({ ...prefs, sizeBy: v })} />
+      </Row>
+      <Row sub label={perFile ? 'Size per file' : 'Size range'}>
+        <RangeFilter bare field={SIZE_FIELD} value={filter.size} onChange={v => setFilter({ ...filter, size: v })} />
+      </Row>
+    </>
+  )
+}
+
+const SECTION_OPTIONS = { watch: WatchOptions, yield: UploadOptions, size: SizeOptions }
+const SECTION_TITLE = { watch: 'Watch history', yield: 'Upload and seeding', size: 'Size', age: 'Age' }
+
+function RankOptions(props) {
+  const { prefs, setPrefs } = props
+  const custom = prefs.preset === 'custom'
+  return (
+    <div data-prune-options={prefs.preset} style={{
+      borderLeft: `2px solid ${tint(ACCENT, 55)}`, paddingLeft: INDENT - 3, marginLeft: 1,
+      display: 'flex', flexDirection: 'column', gap: custom ? 14 : 8,
+    }}>
+      {sectionsOf(prefs).map((k, i) => {
+        const Options = SECTION_OPTIONS[k]
+        return (
+          <div key={k} style={{ display: 'flex', flexDirection: 'column', gap: 8, ...(i > 0 ? { borderTop: '1px solid var(--border)', paddingTop: 14 } : null) }}>
+            {custom && (
+              <Row head label={SECTION_TITLE[k]} hint={k === 'age' ? 'How long ago it was added.' : null}>
+                <Segmented label={`${SECTION_TITLE[k]} weight`} value={prefs.weights[k]}
+                  options={WEIGHT_OPTIONS} onChange={v => setPrefs(withWeight(prefs, k, v))} />
+              </Row>
+            )}
+            {Options && <Options {...props} />}
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+
 // ── The page ─────────────────────────────────────────────────────────────────
 
 const SOURCE_NAME = { tautulli: 'Tautulli', plex: 'Plex' }
@@ -380,7 +520,6 @@ export default function Prune({ onNavigate }) {
   const [error, setError] = useState(null)
   const [prefs, setPrefsState] = useState(() => readPrefs(window.localStorage))
   const [filter, setFilterState] = useState(() => readFilter(window.sessionStorage))
-  const [showClasses, setShowClasses] = useState(false)
   const timer = useRef(null)
   const alive = useRef(true)
 
@@ -413,14 +552,19 @@ export default function Prune({ onNavigate }) {
   }, [load])
   useAuditComplete(useCallback(() => load(false), [load]))
 
-  const allGroups = useMemo(() => (data?.units ? buildGroups(data, prefs, filter) : []), [data, prefs, filter])
-  const groups = useMemo(() => filterGroups(allGroups, filter), [allGroups, filter])
-  const picked = useMemo(() => pickedTrackers(data, filter), [data, filter])
+  // What the ranking on screen uses: an option it doesn't show isn't applied.
+  const use = useMemo(() => inUse(prefs, filter), [prefs, filter])
+  const allGroups = useMemo(() => (data?.units ? buildGroups(data, use.prefs, use.filter) : []), [data, use])
+  const groups = useMemo(() => filterGroups(allGroups, use.filter), [allGroups, use])
+  const picked = useMemo(() => pickedTrackers(data, use.filter), [data, use])
   const ranked = useMemo(() => rankCandidates(groups), [groups])
   const guarded = useMemo(() => groups.filter(g => g.pile === 'protected').sort((a, b) => b.freed - a.freed), [groups])
   const unknown = useMemo(() => groups.filter(g => g.pile === 'unknown').sort((a, b) => b.freed - a.freed), [groups])
   const candidateBytes = ranked.reduce((s, g) => s + g.freed, 0)
-  const tally = useMemo(() => classTally(groups), [groups])
+  // Both over the whole library: what a filter hides is still in its class, and
+  // still what a title is compared with.
+  const tally = useMemo(() => classTally(allGroups), [allGroups])
+  const lib = useMemo(() => libraryStats(allGroups), [allGroups])
   const today = data?.today
 
   const header = (
@@ -468,13 +612,9 @@ export default function Prune({ onNavigate }) {
     if (!merged) statusBits.push('finished plays only (Tautulli adds how far each got)')
   }
   if (data?.uploads?.first_day) statusBits.push(`upload measured since ${dayText(Math.floor(Date.parse(data.uploads.first_day + 'T00:00:00Z') / 86400000), today)}`)
-  const trackers = data?.trackers || []
-  const since = data?.today != null ? uploadSince(data, prefs.window) : null
-  const estBefore = uploadEstimatedBefore(data, prefs.window)
-  const onText = picked.length ? ` on ${pickedText(picked)}` : ''
-  const showHint = filter.show === 'all'
-    ? null
-    : `${groups.length.toLocaleString()} of ${plural(allGroups.length, 'title')}: ${filter.show === 'none' ? 'nothing' : 'something'} uploaded${onText} ${since != null ? `since ${dayText(since, today)}` : `in ${prefs.window}d`}.`
+  const filtered = isFiltered(use.filter)
+  const unknownHidden = onWatch(use.filter) ? allGroups.filter(g => g.pile === 'unknown').length : 0
+  const typical = lib.n ? typicalText(lib, use.prefs, formatBytes) : null
 
   return (
     <WorkflowPage>
@@ -536,56 +676,35 @@ export default function Prune({ onNavigate }) {
                 options={[...Object.entries(PRESETS).map(([v, p]) => ({ value: v, label: p.label })), { value: 'custom', label: 'Custom' }]}
                 onChange={v => setPrefs(withPreset(prefs, v))} />
             </Row>
-            {prefs.preset === 'custom' && WEIGHT_KEYS.map(k => (
-              <Row key={k} label={WEIGHT_LABELS[k]}>
-                <Segmented size="lg" label={`${WEIGHT_LABELS[k]} weight`} value={prefs.weights[k]}
-                  options={WEIGHT_OPTIONS} onChange={v => setPrefs(withWeight(prefs, k, v))} />
-              </Row>
-            ))}
-            <Row label="Upload over"
-              hint={since != null ? `Upload history starts ${dayText(since, today)}, so the window reaches back only that far.`
-                : estBefore != null ? `Upload history starts ${dayText(estBefore, today)}. Earlier upload is estimated from each torrent's lifetime average (marked ≈), and a torrent idle since before the window counts none.`
-                : null}>
-              <Segmented size="lg" mono label="Upload window" value={prefs.window}
-                options={WINDOWS.map(d => ({ value: d, label: `${d}d` }))}
-                onChange={v => setPrefs({ ...prefs, window: v })} />
-            </Row>
-            {trackers.length > 1 && (
-              <Row label="Upload on">
-                <Segmented size="lg" multiple allLabel="All trackers" label="Trackers whose upload counts"
-                  value={picked} options={trackers.map(t => ({ value: t, label: t }))}
-                  onChange={v => setFilter({ ...filter, trackers: v })} />
-              </Row>
+            <RankOptions prefs={prefs} setPrefs={setPrefs} filter={filter} setFilter={setFilter}
+              tally={tally} data={data} picked={picked} onNavigate={onNavigate} />
+            {filtered && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: '4px 12px', flexWrap: 'wrap' }}>
+                <span style={CAPTION}>
+                  Showing {groups.length.toLocaleString()} of {plural(allGroups.length, 'title')}.
+                  {unknownHidden > 0 && ` ${plural(unknownHidden, 'Unknown title')} ${unknownHidden === 1 ? 'is' : 'are'} left out, since nobody's plays can be read for ${unknownHidden === 1 ? 'it' : 'them'}.`}
+                </span>
+                <Button size="sm" variant="ghost" onClick={() => setFilter(withoutFilters(filter))}>Clear filters</Button>
+              </div>
             )}
-            <Row label="Show" hint={showHint}>
-              <Segmented size="lg" label="Show titles by upload" value={filter.show}
-                options={[{ value: 'all', label: 'Every title' }, { value: 'none', label: 'No upload' }, { value: 'some', label: 'Some upload' }]}
-                onChange={v => setFilter({ ...filter, show: v })} />
-            </Row>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-              <Disclosure open={showClasses} onClick={() => setShowClasses(o => !o)}>Watch classes</Disclosure>
-              {!showClasses && <span style={CAPTION}>{classSummary(prefs)}</span>}
-            </div>
-            {showClasses && <ClassTable prefs={prefs} setPrefs={setPrefs} tally={tally} />}
           </div>
 
           {groups.length === 0 && (allGroups.length > 0 ? (
-            <EmptyState title="No title to show"
-              sub={filter.show === 'none' ? `No title shows zero upload${onText} in this window.` : `No title has any upload${onText} in this window.`}>
-              <Button onClick={() => setFilter({ ...filter, show: 'all' })}>Show every title</Button>
+            <EmptyState title="No title to show" sub="No title passes the filters set under Rank by.">
+              <Button onClick={() => setFilter(withoutFilters(filter))}>Clear filters</Button>
             </EmptyState>
           ) : (
             <EmptyState title="Nothing to list" sub="No title Sonarr or Radarr holds was found in the last scan." />
           ))}
 
-          <Pile title="Candidates" color={ACCENT} groups={ranked} ranked today={today} prefs={prefs}
-            picked={picked} meta={`${ranked.length.toLocaleString()} · ${formatBytes(candidateBytes)}`}
-            desc="Ranked by how little each is watched and earning, weighted as above. Nothing is selected, and nothing here deletes." />
-          <Pile title="Protected" color="var(--green)" groups={guarded} today={today} prefs={prefs}
-            picked={picked} meta={guarded.length.toLocaleString()}
-            desc="Watched, kept, new, or still owed seed time. Each says why." />
-          <Pile title="Unknown" color="var(--text-dim)" groups={unknown} today={today} prefs={prefs}
-            picked={picked} meta={unknown.length.toLocaleString()}
+          <Pile title="Candidates" color={ACCENT} groups={ranked} ranked today={today} prefs={use.prefs}
+            picked={picked} lib={lib} meta={`${ranked.length.toLocaleString()} · ${formatBytes(candidateBytes)}`}
+            desc={`Each badge is something that put a title here. A percentage is where it stands in your whole library: "biggest 3%" is among the largest 3% of titles.${typical ? ` ${typical}` : ''}`} />
+          <Pile title="Protected" color="var(--green)" groups={guarded} today={today} prefs={use.prefs}
+            picked={picked} lib={lib} meta={guarded.length.toLocaleString()}
+            desc="Watched, kept, new, or still owed seed time. They're protected whichever ranking is picked, and each says why." />
+          <Pile title="Unknown" color="var(--text-dim)" groups={unknown} today={today} prefs={use.prefs}
+            picked={picked} lib={lib} meta={unknown.length.toLocaleString()}
             desc={w?.ok === false
               ? "The watch history couldn't be read, so nobody's plays can be. An unknown title is never a candidate."
               : "Plex couldn't place these, so nobody's plays can be read for them. An unknown title is never a candidate."} />

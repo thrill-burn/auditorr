@@ -194,6 +194,67 @@ console.log(JSON.stringify({
   filters: [R.normalizeFilter(null), R.normalizeFilter({ trackers: ['a', 'a', 3, ''], show: 'bogus' }),
             R.readFilter(thrower), R.readFilter(sstore),
             R.pickedTrackers(payload, { trackers: ['gone.example'] })],
+  // P17: each ranking's own options, and the badges and sentence of a row.
+  p17: (() => {
+    const bytes = b => `${Math.round(b / 1024 ** 3 * 10) / 10} GB`
+    const all = { plays: 'never', idle: 12, trackers: ['a.example'], show: 'none', size: { min: '5', max: '', unit: 'GB' } }
+    const set = { ...prefs, window: 30, sizeBy: 'file' }
+    const used = Object.fromEntries(['watched', 'seed', 'space', 'custom'].map(p => {
+      const u = R.inUse(R.withPreset(set, p), all)
+      return [p, { window: u.prefs.window, sizeBy: u.prefs.sizeBy, lastSeeders: u.prefs.lastSeeders, classes: u.prefs.classes, ...u.filter }]
+    }))
+    const ids = f => R.filterGroups(groups, f).map(g => g.id)
+    // Forty titles: size i GB, last played 10·i days ago, added that and 100
+    // more, uploading less the bigger they are. Ids 0–39, so 39 is the furthest out.
+    const today = payload.today, GB = 1024 ** 3
+    const lib = { today, trackers: ['a.example', 'b.example'], torrents: { ok: true }, uploads: { estimated: true, first_day: '2026-12-01' },
+      units: Array.from({ length: 40 }, (_, i) => ({ service: 'radarr', connection_id: 'r', arr_id: i, title: `F${i}`, bytes: (i + 1) * GB,
+        files: 1, held: 0, copies: 0, in_plex: true, kept: null, added: (today - 10 * i - 300) * 86400, plays: [[today - 10 * i - 200, 100, null]] })),
+      groups: Array.from({ length: 40 }, (_, i) => ({ units: [i], extra: 0, regs: i === 38 ? [] : [{ tracker: 'a.example', state: i === 37 ? 'stoppedUP' : 'stalledUP',
+        seeding_time: 400 * 86400, seeders: 12, added_on: 1, up: [0, 0, (39 - i) * GB, 0, 0], est: [false, false, true, false, false] }] })) }
+    const at = (p, filter) => {
+      const u = R.inUse(p, filter)
+      const gs = R.buildGroups(lib, u.prefs, u.filter), st = R.libraryStats(gs), pk = R.pickedTrackers(lib, u.filter)
+      return { badges: i => R.badges(gs[i], st, u.prefs, today, pk, bytes), say: i => R.summaryText(gs[i], u.prefs, today, pk, bytes),
+        typical: R.typicalText(st, u.prefs, bytes), gs }
+    }
+    const w = at(prefs), seed = at(R.withPreset(prefs, 'seed')), space = at(R.withPreset(prefs, 'space'))
+    const other = at(R.withPreset(prefs, 'seed'), { trackers: ['b.example', 'gone'] })
+    const brief = bs => bs.map(b => [b.key, b.text, b.stand, b.far])
+    const small = R.libraryStats(groups)
+    const series = u => ({ service: 'sonarr', files: 8, of: 8, season: 2, added: (today - 400) * 86400, ...u })
+    const gsay = (units, g) => R.summaryText({ units, cls: units[0].c.cls, lastPlay: units[0].c.last, ageDays: 400,
+      regs: [], seedingKnown: true, live: 0, onPicked: false, ...g }, prefs, today, [], bytes)
+    return {
+      labels: Object.fromEntries(Object.entries(R.PRESETS).map(([k, p]) => [k, p.label])),
+      sections: ['watched', 'seed', 'space', 'custom'].map(p => R.sectionsOf({ preset: p })),
+      used,
+      never: ids({ plays: 'never' }), started: ids({ plays: 'started' }), finished: ids({ plays: 'finished' }),
+      idle12: ids({ idle: 12 }), idle24: ids({ idle: 24 }), not: ids({ show: 'not' }), over25: ids({ size: { min: '25', max: '', unit: 'GB' } }),
+      notUnasked: R.filterGroups(R.buildGroups(unasked, prefs), { show: 'not' }).map(g => g.id),
+      filtered: [R.isFiltered({ trackers: ['a.example'] }), R.isFiltered({ idle: 3 }), R.isFiltered({ size: { min: 'x', max: '' } }),
+                 R.withoutFilters(all)],
+      watched: { top: brief(w.badges(39)), mid: brief(w.badges(20)), low: brief(w.badges(2)), none: brief(w.badges(38)), stopped: brief(w.badges(37)) },
+      title: w.badges(39)[0].title,
+      seed: { top: brief(seed.badges(36)), mid: brief(seed.badges(5)) },
+      space: { top: brief(space.badges(39)), mid: brief(space.badges(5)) },
+      other: brief(other.badges(39)),
+      small: brief(R.badges(groups[8], small, prefs, today, [], bytes)), smallTypical: R.typicalText(small, prefs, bytes),
+      perFile: (() => { const p = { ...R.withPreset(prefs, 'space'), sizeBy: 'file' }
+        const gs = R.buildGroups(payload, p); return [gs[13].measure / GB, gs[13].freed / GB, gs[13].files,
+          R.filterGroups(gs, { size: { min: '2', max: '30', unit: 'GB' } }).map(g => g.id)] })(),
+      typical: w.typical,
+      say: [w.say(39), w.say(38), w.say(37), other.say(39)],
+      saySeries: [
+        gsay([series({ c: { cls: 'abandoned', last: today - 200, finished: 5, of: 8, best: 40 } })]),
+        gsay([series({ c: { cls: 'done', last: today - 500, finished: 8, of: 8, best: 100 } }), series({ c: { cls: 'done', last: today - 500, finished: 8, of: 8 } })]),
+        gsay([series({ c: { cls: 'shelf', last: null } })]),
+        gsay([series({ added: null, c: { cls: 'shelf', last: null } })]),
+      ],
+      when: [R.whenText(100, 100), R.whenText(99, 100), R.whenText(50, 100), R.whenText(today - 400, today)],
+      long: [0, 1, 59, 60, 730, 731].map(R.durationText),
+    }
+  })(),
   since: [R.uploadSince(payload, 90), R.uploadSince(payload, 30), R.uploadSince({ today: payload.today }, 90)],
   est: { all8: [estAll[8].yieldEstimated, estAll[8].yieldSince, estAll[8].yieldSpan, estAll[8].yieldBytes],
          all9: estAll[9].yieldEstimated, a8: estA[8].yieldEstimated, plain8: groups[8].yieldEstimated,
@@ -321,10 +382,12 @@ class PruneRulesTests(unittest.TestCase):
 
     def test_the_filter_falls_back_and_stays_in_the_session(self):
         empty, bad, blocked, stored, gone = self.got['filters']
-        self.assertEqual(empty, {'trackers': [], 'show': 'all'})
-        self.assertEqual(bad, {'trackers': ['a'], 'show': 'all'})
-        self.assertEqual(blocked, {'trackers': [], 'show': 'all'})
-        self.assertEqual(stored, {'trackers': ['u.example'], 'show': 'none'})
+        none = {'plays': 'all', 'idle': 0, 'trackers': [], 'show': 'all',
+                'size': {'min': '', 'max': '', 'unit': 'GB'}}
+        self.assertEqual(empty, none)
+        self.assertEqual(bad, {**none, 'trackers': ['a']})
+        self.assertEqual(blocked, none)
+        self.assertEqual(stored, {**none, 'trackers': ['u.example'], 'show': 'none'})
         self.assertEqual(gone, [], 'every picked tracker gone: every tracker counts, never none')
 
     def test_upload_since_is_said_only_inside_the_window(self):
@@ -438,6 +501,111 @@ class PruneRulesTests(unittest.TestCase):
         old = self.got['p16']['normOld']
         self.assertEqual((old['preset'], old['newDays']), ('space', 30), 'prefs from before P16 still read')
         self.assertEqual(old['classes']['abandoned'], 'high')
+
+    # ── P17: each ranking's options, and what a row says ────────────────────
+
+    def test_each_ranking_shows_its_own_options(self):
+        p = self.got['p17']
+        self.assertEqual(p['labels'], {'watched': 'Watched', 'seed': 'Seed-first', 'space': 'Space saver'})
+        self.assertEqual(p['sections'], [['watch'], ['yield'], ['size'], ['watch', 'yield', 'size', 'age']])
+
+    def test_an_option_off_screen_is_not_applied(self):
+        """Every option set, then each ranking: only its own hold, the rest are
+        the defaults. What protects a title holds in all of them."""
+        used = self.got['p17']['used']
+        off = {'window': 90, 'sizeBy': 'title', 'plays': 'all', 'idle': 0, 'trackers': [], 'show': 'all',
+               'size': {'min': '', 'max': '', 'unit': 'GB'}}
+        watch = {'plays': 'never', 'idle': 12}
+        upload = {'window': 30, 'trackers': ['a.example'], 'show': 'none'}
+        size = {'sizeBy': 'file', 'size': {'min': '5', 'max': '', 'unit': 'GB'}}
+        want = {'watched': {**off, **watch}, 'seed': {**off, **upload}, 'space': {**off, **size},
+                'custom': {**watch, **upload, **size}}
+        for preset, w in want.items():
+            got = dict(used[preset])
+            self.assertEqual(got.pop('lastSeeders'), 2, preset)
+            self.assertEqual(got.pop('classes')['regular'], 'never', preset)
+            self.assertEqual(got, w, preset)
+
+    def test_the_filters_keep_only_what_is_known_to_pass(self):
+        p = self.got['p17']
+        # 0 is Unknown: it hasn't gone unplayed, nobody can say (P1).
+        # It was added 500 days ago, so *Not played for 1y* is the one it could slip into.
+        self.assertNotIn(0, p['never'] + p['started'] + p['finished'] + p['idle12'])
+        self.assertIn(8, p['idle12'])
+        self.assertEqual(p['never'], [1, 7, 10, 11, 12, 15, 16])
+        self.assertEqual(p['finished'], [2, 3, 5, 8])
+        self.assertEqual(p['started'], [4, 6, 9, 13, 14])
+        self.assertEqual(p['idle24'], [10, 11, 12, 16], '900 days; 13 was last played 500 days ago')
+        self.assertEqual(p['over25'], [8], 'by what deleting it frees')
+        self.assertEqual(p['not'], [0, 1, 2, 3, 4, 5, 6, 7, 14, 15, 16])
+        self.assertFalse({8, 9, 10, 11, 12, 13} & set(p['notUnasked']), "couldn't ask is not 'not seeding'")
+        trackers, idle, junk, cleared = p['filtered']
+        self.assertEqual((trackers, idle, junk), (False, True, False))
+        self.assertEqual((cleared['plays'], cleared['show'], cleared['trackers']), ('all', 'all', ['a.example']))
+
+    def test_badges_say_where_a_title_stands_in_the_library(self):
+        w = self.got['p17']['watched']
+        self.assertEqual(w['top'], [
+            ['watch', 'Not played in 19mo', 'longest 3%', True],
+            ['yield', 'No upload in 90d', 'lowest 3%', True],
+            ['size', '2.0× typical size', 'biggest 3%', True],
+            ['age', 'Added 22mo ago', 'oldest 3%', True]])
+        # The middle of the library stands out in nothing, and the last-played
+        # badge stays: its watch class is what made it a candidate.
+        self.assertEqual(w['mid'], [['watch', 'Not played in 13mo', None, False]])
+        self.assertEqual(w['low'], [['watch', 'Not played in 7mo', None, False]])
+        self.assertEqual(w['none'][1], ['yield', 'Not seeding', None, False])
+        self.assertEqual(w['stopped'][1], ['yield', 'Not seeding', None, False], 'a stopped torrent')
+        self.assertIn('3% of the 40 titles', self.got['p17']['title'])
+
+    def test_the_rankings_own_factor_leads_and_is_always_badged(self):
+        p = self.got['p17']
+        self.assertEqual([b[0] for b in p['seed']['top']], ['yield', 'watch', 'size'], 'age is off in Seed-first')
+        self.assertEqual(p['seed']['top'][0][1:], ['≈3 GB up in 90d', 'lowest 8%', True], '3 of the 39 with a torrent')
+        self.assertEqual(p['seed']['mid'][0], ['yield', '≈34 GB up in 90d', None, False])
+        self.assertEqual(p['space']['top'][0][0], 'size')
+        self.assertEqual(p['space']['mid'][0], ['size', '0.3× typical size', None, False])
+
+    def test_a_small_library_is_compared_with_nothing(self):
+        p = self.got['p17']
+        self.assertTrue(all(b[2] is None for b in p['small']))
+        self.assertIsNone(p['smallTypical'])
+
+    def test_a_tracker_picked_is_what_the_badge_and_the_sentence_mean(self):
+        p = self.got['p17']
+        self.assertEqual(p['other'][0], ['yield', 'Not on b.example', None, False])
+        self.assertTrue(p['say'][3].endswith("It isn't seeding on b.example."), p['say'][3])
+
+    def test_size_per_file_ranks_and_filters_by_the_average_file(self):
+        measure, freed, files, kept = self.got['p17']['perFile']
+        self.assertAlmostEqual(measure, freed / files)
+        self.assertEqual(files, 6)
+        self.assertNotIn(13, kept, '1.7 GB a file, though 10 GB in all')
+        self.assertNotIn(8, kept, '42 GB')
+        self.assertIn(9, kept)
+
+    def test_the_typical_title_is_the_librarys_median(self):
+        self.assertEqual(self.got['p17']['typical'],
+                         'A typical title here is 20 GB, has gone 12 months unplayed, uploaded 20 GB in 90 days '
+                         'and was added 16 months ago.')
+
+    def test_a_candidate_is_told_in_sentences(self):
+        top, none, stopped, _ = self.got['p17']['say']
+        self.assertEqual(top, "Watched to the end, last played in May 2025. Added in January 2025. It's been seeding on "
+                              "a.example for 13 months with 12 seeders, and uploaded nothing in the last 90 days.")
+        self.assertTrue(none.endswith("It isn't seeding."), none)
+        self.assertIn("It's stopped on a.example after seeding 13 months", stopped)
+        self.assertIn('uploaded about 2 GB', stopped)
+        part, pack, shelf, undated = self.got['p17']['saySeries']
+        self.assertTrue(part.startswith('5 of 8 episodes finished, last played in May 2026. Added in November 2025.'), part)
+        self.assertTrue(pack.startswith('S02: Every episode finished, last played in July 2025. Its newest file was added in November 2025.'), pack)
+        self.assertEqual(shelf, "Nobody's played it since it was added in November 2025. It isn't seeding.")
+        self.assertIn("when it was added isn't known", undated)
+
+    def test_times_in_words(self):
+        self.assertEqual(self.got['p17']['when'], ['today', '1 day ago', '50 days ago', 'in November 2025'])
+        self.assertEqual(self.got['p17']['long'],
+                         ['less than a day', '1 day', '59 days', '1 month', '23 months', '2 years'])
 
     def test_labels(self):
         self.assertEqual(self.got['seasons'], ['S01–S03', 'Specials, S01–S02, S05', 'S03', ''])
