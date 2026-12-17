@@ -164,6 +164,7 @@ export const api = {
   pruneOp:        (id)       => req(`/workflows/prune/op/${encodeURIComponent(id)}/status`),
   pruneOpStop:    (id)       => req(`/workflows/prune/op/${encodeURIComponent(id)}/stop`, { method: 'POST' }),
   pruneRegrab:    (id)       => req('/workflows/prune/regrab', { method: 'POST', body: JSON.stringify({ id }) }),
+  pruneLeaving:   (body)     => req('/workflows/prune/leaving', { method: 'POST', body: JSON.stringify(body) }),
   pruneTest:      (body)     => req('/workflows/prune/test', { method: 'POST', body: JSON.stringify(body) }),
   pruneAccounts:  (body)     => req('/workflows/prune/accounts', { method: 'POST', body: JSON.stringify(body) }),
   excludePatterns: (patterns) => req('/workflows/exclude', { method: 'POST', body: JSON.stringify({ patterns }) }),

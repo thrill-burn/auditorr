@@ -12,6 +12,9 @@ has one. `show_folders` asks for it, many shows a call.
 Every answer is JSON (`Accept: application/json`) and every listing is paged
 with `X-Plex-Container-Start`/`-Size`, so a large library is many small answers.
 No address or token is ever logged: a failure logs its exception's type.
+
+**The one thing written is Leaving Soon (P21)**: the collections auditorr makes
+for the page's top candidates, at the end of this file.
 """
 
 import logging
@@ -35,6 +38,10 @@ class PlexError(Exception):
     """Plex couldn't be asked, or answered something that isn't Plex."""
 
 
+class PlexMissing(PlexError):
+    """Plex answered 404: what was asked for isn't there (any more)."""
+
+
 def _base(cfg):
     base = str(cfg.get('PLEX_URL') or '').strip().rstrip('/')
     if not base:
@@ -42,20 +49,28 @@ def _base(cfg):
     return base
 
 
-def _get(cfg, path, params=None, start=None, size=None, session=None):
-    headers = dict(_HEADERS, **{'X-Plex-Token': str(cfg.get('PLEX_TOKEN') or '')})
-    if start is not None:
-        headers['X-Plex-Container-Start'] = str(start)
-        headers['X-Plex-Container-Size'] = str(size or PAGE)
-    getter = (session or requests).get
+def _call(cfg, method, path, params, headers, session):
+    headers = dict(_HEADERS, **{'X-Plex-Token': str(cfg.get('PLEX_TOKEN') or '')}, **headers)
+    call = getattr(session or requests, method)
     try:
-        r = getter(_base(cfg) + path, params=params or {}, headers=headers, timeout=TIMEOUT)
+        r = call(_base(cfg) + path, params=params or {}, headers=headers, timeout=TIMEOUT)
     except requests.RequestException as e:
         raise PlexError(f'Could not reach Plex ({type(e).__name__})') from e
     if r.status_code == 401:
         raise PlexError('Plex refused the token (401)')
+    if r.status_code == 404:
+        raise PlexMissing('Plex answered HTTP 404')
     if r.status_code >= 400:
         raise PlexError(f'Plex answered HTTP {r.status_code}')
+    return r
+
+
+def _get(cfg, path, params=None, start=None, size=None, session=None):
+    headers = {}
+    if start is not None:
+        headers['X-Plex-Container-Start'] = str(start)
+        headers['X-Plex-Container-Size'] = str(size or PAGE)
+    r = _call(cfg, 'get', path, params, headers, session)
     try:
         body = r.json()
     except ValueError as e:
@@ -228,3 +243,144 @@ def history(cfg, progress=None, session=None, since=None):
             'src':     'plex',
         })
     return out
+
+
+# ── Leaving Soon (PRUNE P21) ─────────────────────────────────────────────────
+#
+# The only calls that change anything in Plex: a collection auditorr makes, the
+# items in it, its description and its place on Home. Each is the one call Plex
+# Web makes for it (python-plexapi's `Collection` makes the same ones). A
+# collection auditorr didn't make is never touched.
+
+WRITE_BATCH = 100
+# Plex's search types: what a collection holds.
+COLLECTION_TYPE = {'movie': 1, 'season': 3}
+_COLLECTION_ITEM = 18
+
+
+def _send(cfg, method, path, params=None, session=None):
+    """A POST, PUT or DELETE: the MediaContainer when Plex answers with one, else
+    None (it answers some writes with nothing)."""
+    r = _call(cfg, method, path, params, {}, session)
+    try:
+        body = r.json()
+    except ValueError:
+        return None
+    mc = body.get('MediaContainer') if isinstance(body, dict) else None
+    return mc if isinstance(mc, dict) else None
+
+
+def machine_id(cfg, session=None):
+    """The server's own id, which an item's address in a write names."""
+    mid = _get(cfg, '/', session=session).get('machineIdentifier')
+    if not mid:
+        raise PlexError("Plex didn't say which server it is")
+    return str(mid)
+
+
+def _section(item, mc):
+    s = item.get('librarySectionID', mc.get('librarySectionID'))
+    return str(s) if s not in (None, '') else None
+
+
+def items(cfg, keys, session=None):
+    """`{key: {type, section}}` for library items by rating key, many a call. An
+    item Plex doesn't have is left out: a batch that 404s is asked one at a time."""
+    keys = list(dict.fromkeys(str(k) for k in keys if k))
+    out = {}
+
+    def ask(batch):
+        mc = _get(cfg, '/library/metadata/' + ','.join(quote(k, safe='') for k in batch), session=session)
+        for it in mc.get('Metadata') or []:
+            if it.get('ratingKey') is not None:
+                out[str(it['ratingKey'])] = {'type': it.get('type'), 'section': _section(it, mc)}
+    for i in range(0, len(keys), METADATA_BATCH):
+        batch = keys[i:i + METADATA_BATCH]
+        try:
+            ask(batch)
+        except PlexMissing:
+            for k in batch if len(batch) > 1 else ():
+                try:
+                    ask([k])
+                except PlexMissing:
+                    pass
+    return out
+
+
+def seasons(cfg, show_key, session=None):
+    """`[{key, index, section}]`: a show's seasons, [] when Plex no longer has it."""
+    try:
+        mc = _get(cfg, f'/library/metadata/{quote(str(show_key), safe="")}/children',
+                  params={'excludeAllLeaves': 1}, session=session)
+    except PlexMissing:
+        return []
+    return [{'key': str(s['ratingKey']), 'index': s.get('index'), 'section': _section(s, mc)}
+            for s in mc.get('Metadata') or []
+            if s.get('type') == 'season' and s.get('ratingKey') is not None]
+
+
+def _uri(mid, keys):
+    return f"server://{mid}/com.plexapp.plugins.library/library/metadata/{','.join(keys)}"
+
+
+def collection_create(cfg, mid, section, kind, title, keys, session=None):
+    """A new collection in `section` holding `keys` (all of `kind`); its rating key."""
+    mc = _send(cfg, 'post', '/library/collections',
+               {'type': COLLECTION_TYPE[kind], 'title': title, 'smart': 0, 'sectionId': section,
+                'uri': _uri(mid, keys[:WRITE_BATCH])}, session=session)
+    made = (mc or {}).get('Metadata') or []
+    key = made[0].get('ratingKey') if made else None
+    if key is None:
+        raise PlexError("Plex didn't say what it called the new collection")
+    key = str(key)
+    if len(keys) > WRITE_BATCH:
+        collection_add(cfg, mid, key, keys[WRITE_BATCH:], session=session)
+    return key
+
+
+def collection_items(cfg, key, session=None):
+    """The rating keys a collection holds, or None when Plex doesn't have it any more."""
+    try:
+        rows = _paged(cfg, f'/library/collections/{quote(key, safe="")}/children', 'Metadata',
+                      session=session)
+    except PlexMissing:
+        return None
+    return [str(r['ratingKey']) for r in rows if r.get('ratingKey') is not None]
+
+
+def collection_add(cfg, mid, key, keys, session=None):
+    for i in range(0, len(keys), WRITE_BATCH):
+        _send(cfg, 'put', f'/library/collections/{quote(key, safe="")}/items',
+              {'uri': _uri(mid, keys[i:i + WRITE_BATCH])}, session=session)
+
+
+def collection_remove(cfg, key, item, session=None):
+    """Take one item out; one that's already out is out."""
+    try:
+        _send(cfg, 'delete', f'/library/collections/{quote(key, safe="")}/items/{quote(item, safe="")}',
+              session=session)
+    except PlexMissing:
+        pass
+
+
+def collection_delete(cfg, key, session=None):
+    """Delete a collection (never its items); one that's already gone is gone."""
+    try:
+        _send(cfg, 'delete', f'/library/collections/{quote(key, safe="")}', session=session)
+    except PlexMissing:
+        pass
+
+
+def collection_describe(cfg, section, key, text, session=None):
+    """Set a collection's description, locked so Plex's agents leave it."""
+    _send(cfg, 'put', f'/library/sections/{quote(section, safe="")}/all',
+          {'type': _COLLECTION_ITEM, 'id': key, 'summary.value': text, 'summary.locked': 1},
+          session=session)
+
+
+def collection_pin(cfg, section, key, session=None):
+    """Show a collection as a row on the library's Recommended, the owner's Home
+    and every shared user's Home. Plex needs Plex Pass on the server's owner."""
+    _send(cfg, 'post', f'/hubs/sections/{quote(section, safe="")}/manage',
+          {'metadataItemId': key, 'promotedToRecommended': 1, 'promotedToOwnHome': 1,
+           'promotedToSharedHome': 1}, session=session)

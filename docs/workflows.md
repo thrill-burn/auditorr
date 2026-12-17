@@ -1104,7 +1104,9 @@ These are the defaults; [Watch classes](#watch-classes) changes them.
 - **Protected**, each with its reason, never ranked:
   - *Kept*: a Plex label or a Sonarr/Radarr tag you chose (`keep` by default).
   - *Regular*: finished plays spread over weeks, the latest in the last 6
-    months (a kids' show, a sitcom on in the background).
+    months (a kids' show, a sitcom on in the background). Watching a season
+    through once doesn't count, however long it took: that's *Watched
+    recently*, then *Done*.
   - *Seasonal*: the same film or episode watched again at the same time of
     year, a year or more apart (a Christmas film), until it's skipped two years
     running.
@@ -1157,10 +1159,10 @@ library. Each ranking shows only the options that are about it:
 
 | Rank by | Puts first | Its options |
 | --- | --- | --- |
-| **Watched** (default) | What nobody watches any more | *Show* (never played, not finished, finished), *Not played for*, *Watch classes* |
+| **Watched** | What nobody watches any more | *Show* (never played, not finished, finished), *Not played for*, *Watch classes* |
 | **Seed-first** | What isn't earning; anything uploading stays down the list | *Upload over*, *Upload on*, *Show* (some upload, no upload, not seeding), *Last seeders*, *Seed time owed* |
 | **Space saver** | The biggest, with watching and upload still counted | *Biggest by* (the whole title, or its average file), *Size range* |
-| **Custom** | Your own weight for each, Off to High | All of them |
+| **Custom** (default) | Your own weight for each, Off to High. It starts weighted like *Watched* | All of them |
 
 **An option you can't see isn't applied.** A filter set under *Seed-first*
 doesn't narrow *Watched*; it's still there when you go back. Outside *Seed-first*
@@ -1240,6 +1242,37 @@ browser, so it's the same on every device.
 
 To keep a title everywhere rather than only here, use a *keep* label in Plex or a
 *keep* tag in Sonarr/Radarr. Those still show under *Protected*, with the reason.
+
+### Leaving Soon in Plex
+
+**Leaving Soon**, under the ranking, puts the top candidates in a *Leaving Soon*
+collection in Plex, so the people who watch can see what may go and ask you to
+keep something. It takes the candidates as the page shows them, in your ranking
+and through your filters: pick how many (top 10, 20, 50 or 100) and press **Put
+in Plex**. Ignored and protected titles are never candidates, so they're never
+in it.
+
+- **One collection per Plex library**: movies in your movie library's, and a
+  season of a show in your TV library's (the season, not the whole show).
+- **On everyone's Home**: each collection is shown as a row on the library's
+  Recommended, your Home and the Home of everyone you share the server with.
+  Plex allows that only with Plex Pass on the server owner's account. Without
+  it the collections are still made, under each library's *Collections*, and
+  the page says they aren't on Home. If you take one off Home in Plex, an
+  update won't put it back.
+- **Plex changes only when you press Update in Plex.** Change the ranking and
+  the collection stays as it was; the page says what has moved since (titles
+  in it that aren't in the top now, titles in the top that aren't in it, titles
+  that have left the library), and each title in it says when it went in.
+  **Take out of Plex** deletes the collections.
+- **A collection you made yourself is never changed**, even one called
+  Leaving Soon: auditorr only touches the ones it made. If one of those is
+  deleted in Plex, the next update makes it again.
+- Plex shows a collection in its own order (by title, unless you change the
+  collection's sort in Plex), not in the ranking's.
+
+Leaving Soon is a notice only. Deleting a title doesn't need it to have been in
+the collection, and doesn't check.
 
 ### Deleting a title
 

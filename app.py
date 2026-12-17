@@ -6160,6 +6160,7 @@ def _prune_page_state(cfg):
         'can_delete': {'library': bool(cfg.get('ALLOW_LIBRARY_DELETE')),
                        'torrents': bool(cfg.get('ALLOW_CLIENT_DELETE'))},
         'titles_max': _PRUNE_TITLES_MAX,
+        'leaving':    db_get_meta(prune.LEAVING_KEY) or None,
     }
 
 
@@ -6190,6 +6191,207 @@ def workflows_prune_ignore():
     entries = db_update_meta(prune.IGNORED_KEY, change)
     log.info("Prune: %d title(s) ignored, %d put back", counts['added'], counts['removed'])
     return jsonify({'status': 'success', 'ignored': entries, **counts})
+
+
+def _prune_held_titles(cfg, data, posted):
+    """The posted titles matched to the list still held for the page, as
+    `(ctx, [{units, title, sub, _group}])`, or `(None, response)` when that
+    list isn't the one the page was built from (409 `stale`, the page reads it
+    again). Shared by the plan and Leaving Soon."""
+    import prune
+    key = _prune_cache_key(cfg)
+    with _prune_lock:
+        job = _prune_job['job']
+        result = (job or {}).get('result') or {}
+        if job is None or job['state'] != 'done' or not job['ctx'] or job['key'] != key \
+                or result.get('generated_at') != data.get('generated_at') \
+                or time.time() - result['generated_at'] > _PRUNE_FACTS_SECS:
+            return None, _prune_stale()
+        ctx = {**job['ctx'], 'bins': {}}
+    group_of = {tuple(u[:4]): u[10] for u in ctx['units']}
+    titles = []
+    for t in posted:
+        units = prune.clean_units(t.get('units'))
+        gi = group_of.get(tuple(units[0])) if units else None
+        if gi is None or {tuple(u) for u in units} != {tuple(ctx['units'][i][:4])
+                                                      for i in ctx['groups'][gi][0]}:
+            return None, _prune_stale()
+        if not any(x['_group'] == gi for x in titles):
+            titles.append({'key': json.dumps(units[0]), 'units': units, '_group': gi,
+                           'title': str(t.get('title') or '')[:300], 'sub': str(t.get('sub') or '')[:300]})
+    return ctx, titles
+
+
+# ── Leaving Soon (P21) ───────────────────────────────────────────────────────
+#
+# A Plex collection per library holding the page's top candidates, on everyone's
+# Home. The page posts the titles in its own order when the user presses Update
+# (the ranking is the browser's, P8), and this makes Plex hold exactly those.
+# What it changes in Plex is only ever its own collections, by rating key.
+
+_prune_leaving_lock = threading.Lock()
+
+
+def _prune_leaving_items(cfg, wanted):
+    """Each title's Plex items, found now: `(want, found)`. `wanted` is
+    `[(movie keys, [(show key, season)])]` a title; `want` is `{section: (kind,
+    [rating keys])}`, and `found[i]` whether Plex had anything for title `i`."""
+    from watch import _plex
+    movies = [k for m, _s in wanted for k in m]
+    meta = _plex.items(cfg, movies) if movies else {}
+    shows = {}
+    for _m, ss in wanted:
+        for show, _n in ss:
+            if show not in shows:
+                shows[show] = {s['index']: s for s in _plex.seasons(cfg, show) if s['section']}
+    want, found = {}, []
+    for m, ss in wanted:
+        hit = False
+        for k in m:
+            it = meta.get(k)
+            if it and it['type'] == 'movie' and it['section']:
+                keys = want.setdefault(it['section'], ('movie', []))[1]
+                if k not in keys:
+                    keys.append(k)
+                hit = True
+        for show, n in ss:
+            s = shows.get(show, {}).get(n)
+            if s:
+                keys = want.setdefault(s['section'], ('season', []))[1]
+                if s['key'] not in keys:
+                    keys.append(s['key'])
+                hit = True
+        found.append(hit)
+    return want, found
+
+
+def _prune_leaving_sync(cfg, want, cols, problems):
+    """Make Plex hold `want` (`_prune_leaving_items`'), changing `cols` (the
+    collections auditorr made, `{section: {key, kind, items, pinned}}`) as each
+    one changes, so a failure part way still knows what it made. Raises
+    `PlexError` when Plex stops answering; what's merely cosmetic (the
+    description, Home) goes into `problems` instead. Returns `(added, removed)`."""
+    import prune
+    from watch import _plex
+    have = {}
+    for section, c in list(cols.items()):
+        have[section] = _plex.collection_items(cfg, c['key'])
+        if have[section] is None:
+            cols.pop(section)
+    mid = None
+    added = removed = 0
+    for act in prune.leaving_changes(want, cols, have):
+        if act[0] == 'delete':
+            _plex.collection_delete(cfg, act[2])
+            removed += len(have.get(act[1]) or ())
+            cols.pop(act[1], None)
+            continue
+        mid = mid or _plex.machine_id(cfg)
+        if act[0] == 'create':
+            _x, section, kind, keys = act
+            key = _plex.collection_create(cfg, mid, section, kind, prune.LEAVING_TITLE, keys)
+            cols[section] = {'key': key, 'kind': kind, 'items': len(keys), 'pinned': None}
+            added += len(keys)
+            try:
+                _plex.collection_describe(cfg, section, key, prune.LEAVING_SUMMARY)
+            except _plex.PlexError as e:
+                log.warning("Prune: Leaving Soon's description wasn't set (%s)", type(e).__name__)
+                problems.append(f"Plex didn't take its description ({e}).")
+            try:
+                _plex.collection_pin(cfg, section, key)
+                cols[section]['pinned'] = True
+            except _plex.PlexError as e:
+                log.warning("Prune: Leaving Soon wasn't put on Home (%s)", type(e).__name__)
+                cols[section]['pinned'] = False
+                problems.append(f"Plex didn't put it on Home ({e}). That needs Plex Pass on the "
+                                "server's owner; it's still in the library's Collections.")
+        else:
+            _x, section, key, add, remove = act
+            # Added first: Plex may drop a collection the moment it's empty.
+            if add:
+                _plex.collection_add(cfg, mid, key, add)
+            for item in remove:
+                _plex.collection_remove(cfg, key, item)
+            added, removed = added + len(add), removed + len(remove)
+            cols[section]['items'] = len(want[section][1])
+    return added, removed
+
+
+@app.route('/api/workflows/prune/leaving', methods=['POST'])
+@require_auth
+def workflows_prune_leaving():
+    """Make Plex's Leaving Soon hold these titles, or take it out of Plex (P21).
+
+    `{generated_at, size, titles: [{units, title, sub}]}`: the page's top `size`
+    candidates in its order. `titles: []` deletes the collections. The list has
+    to be the one held here, as for a delete's check (409 `stale`). An ignored
+    title, one with the keep label or tag, or one Plex couldn't place is left
+    out (`skipped`): the page shows none of those as candidates, and the server
+    doesn't take its word for it. Answers the stored state."""
+    import prune
+    from watch import _plex
+    cfg = db_load_config()
+    if not prune.prune_enabled(cfg):
+        return jsonify({'status': 'error', 'message': 'Prune needs Plex set up'}), 400
+    data = request.json or {}
+    if not isinstance(data.get('titles'), list):
+        return jsonify({'status': 'error', 'message': 'No titles were sent'}), 400
+    posted = [t for t in data['titles'] if isinstance(t, dict)]
+    if len(posted) > prune.LEAVING_MAX:
+        return jsonify({'status': 'error', 'code': 'too_many',
+                        'message': f'{prune.LEAVING_MAX} titles at most go in Leaving Soon.'}), 400
+    # The page's pick of how many; a clear sends none and keeps the last one.
+    size = data.get('size')
+    size = size if isinstance(size, int) and not isinstance(size, bool) \
+        and 0 < size <= prune.LEAVING_MAX else None
+    titles, wanted, skipped = [], [], 0
+    if posted:
+        ctx, held = _prune_held_titles(cfg, data, posted)
+        if ctx is None:
+            return held
+        ignored = db_get_meta(prune.IGNORED_KEY)
+        for t in held:
+            idx = ctx['groups'][t['_group']][0]
+            facts = [ctx['facts'][i] for i in idx]
+            if prune.ignored_by(ignored, t['units']) or any(f['kept'] for f in facts) \
+                    or not all(f['in_plex'] for f in facts):
+                skipped += 1
+                continue
+            titles.append({k: t[k] for k in ('units', 'title', 'sub')})
+            wanted.append(prune.leaving_wanted([ctx['keys'][i] for i in idx]))
+    if not _prune_leaving_lock.acquire(blocking=False):
+        return jsonify({'status': 'error', 'code': 'busy',
+                        'message': 'Leaving Soon is being updated already.'}), 409
+    try:
+        prev = db_get_meta(prune.LEAVING_KEY) or {}
+        cols = {str(s): dict(c) for s, c in (prev.get('collections') or {}).items()
+                if isinstance(c, dict) and c.get('key')}
+        before = {s: dict(c) for s, c in cols.items()}
+        problems = []
+        try:
+            want, found = _prune_leaving_items(cfg, wanted)
+            added, removed = _prune_leaving_sync(cfg, want, cols, problems)
+        except _plex.PlexError as e:
+            log.warning("Prune: Leaving Soon couldn't be updated (%s)", type(e).__name__)
+            # What it made or lost before Plex stopped answering is kept, so the
+            # next update finds it; the titles stay the last full update's.
+            if cols != before:
+                db_set_meta(prune.LEAVING_KEY, {**prev, 'collections': cols})
+            return jsonify({'status': 'error', 'code': 'plex',
+                            'message': f"{e}, so Leaving Soon wasn't updated. It may hold part of "
+                                       'the new list: update it again once Plex answers.'}), 502
+        now = datetime.now().isoformat(timespec='seconds')
+        entries = prune.leaving_entries(
+            prev.get('titles'), [{**t, 'found': f} for t, f in zip(titles, found)], now)
+        state = {'titles': entries, 'size': size or prev.get('size'), 'updated_at': now,
+                 'collections': cols, 'problems': problems}
+        db_set_meta(prune.LEAVING_KEY, state)
+        log.info("Prune: Leaving Soon holds %d title(s) in %d collection(s): %d item(s) in, "
+                 "%d out, %d left out", sum(found), len(cols), added, removed, skipped)
+        return jsonify({'status': 'success', 'leaving': state, 'skipped': skipped,
+                        'added': added, 'removed': removed})
+    finally:
+        _prune_leaving_lock.release()
 
 
 def _prune_live(cfg, ctx):
@@ -6381,7 +6583,6 @@ def workflows_prune_plan():
     and setup, at most `_PRUNE_FACTS_SECS` old: 409 `stale` otherwise, and the
     page reads it again. Works with deleting switched off, as a look at what
     would go."""
-    import prune
     cfg = db_load_config()
     data = request.json or {}
     posted = [t for t in (data.get('titles') or []) if isinstance(t, dict)]
@@ -6390,26 +6591,9 @@ def workflows_prune_plan():
     if len(posted) > _PRUNE_TITLES_MAX:
         return jsonify({'status': 'error', 'code': 'too_many',
                         'message': f'Pick {_PRUNE_TITLES_MAX} titles or fewer at a time.'}), 400
-    key = _prune_cache_key(cfg)
-    with _prune_lock:
-        job = _prune_job['job']
-        result = (job or {}).get('result') or {}
-        if job is None or job['state'] != 'done' or not job['ctx'] or job['key'] != key \
-                or result.get('generated_at') != data.get('generated_at') \
-                or time.time() - result['generated_at'] > _PRUNE_FACTS_SECS:
-            return _prune_stale()
-        ctx = {**job['ctx'], 'bins': {}}
-    group_of = {tuple(u[:4]): u[10] for u in ctx['units']}
-    titles = []
-    for t in posted:
-        units = prune.clean_units(t.get('units'))
-        gi = group_of.get(tuple(units[0])) if units else None
-        if gi is None or {tuple(u) for u in units} != {tuple(ctx['units'][i][:4])
-                                                      for i in ctx['groups'][gi][0]}:
-            return _prune_stale()
-        if not any(x['_group'] == gi for x in titles):
-            titles.append({'key': json.dumps(units[0]), 'units': units, '_group': gi,
-                           'title': str(t.get('title') or '')[:300], 'sub': str(t.get('sub') or '')[:300]})
+    ctx, titles = _prune_held_titles(cfg, data, posted)
+    if ctx is None:
+        return titles
     n = data.get('last_seeders')
     n = n if isinstance(n, int) and not isinstance(n, bool) and n >= 0 else 0
     with _prune_ops_lock:

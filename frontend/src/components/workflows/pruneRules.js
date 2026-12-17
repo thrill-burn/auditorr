@@ -15,7 +15,8 @@ import { SIZE_UNITS, rangeBounds } from './listFilterRules.js'
 export const FINISHED_PCT = 85            // Tautulli's default "watched" percent, the default
 export const WINDOWS = [7, 30, 90, 180, 365]
 export const PREFS_KEY = 'auditorr_prune_prefs'
-export const PREFS_VERSION = 1
+// 2: the page opens on Custom (P21). Version 1's are read too (`normalizePrefs`).
+export const PREFS_VERSION = 2
 const MONTH = 30.44
 // A title that uploads a quarter of its size a month is fully earning its keep.
 export const YIELD_FULL_PER_MONTH = 0.25
@@ -87,9 +88,11 @@ const LEVEL_TOP = { low: 0.9, normal: 0.6, high: 0.3 }
 const LEVEL_BAND = 0.3
 export const STALE_DAYS = 730
 
+// The page opens on Custom, so every option is on screen (the user, 2026-12-17),
+// with Watched's weights, so the order is the one the ranking was approved on.
 export const DEFAULT_PREFS = {
   version: PREFS_VERSION,
-  preset: 'watched',
+  preset: 'custom',
   weights: { ...PRESETS.watched.weights },
   window: 90,
   sizeBy: 'title',
@@ -137,8 +140,13 @@ function maxDay(plays) {
 // A stored value that doesn't fit falls back to its default, one key at a time.
 export function normalizePrefs(raw) {
   const p = { ...DEFAULT_PREFS, weights: { ...DEFAULT_PREFS.weights }, classes: { ...DEFAULT_PREFS.classes } }
-  if (!raw || typeof raw !== 'object' || raw.version !== PREFS_VERSION) return p
-  if (raw.preset === 'custom' || PRESETS[raw.preset]) p.preset = raw.preset
+  if (!raw || typeof raw !== 'object' || ![1, PREFS_VERSION].includes(raw.version)) return p
+  // Version 1 opened on Watched, and a change to anything else stored it with
+  // the rest, so a stored Watched there isn't evidence anyone picked it: it
+  // reads as Custom, with the same weights, once. Seed-first and Space saver
+  // were picked, and stay.
+  const preset = raw.version === 1 && raw.preset === 'watched' ? 'custom' : raw.preset
+  if (preset === 'custom' || PRESETS[preset]) p.preset = preset
   if (WINDOWS.includes(raw.window)) p.window = raw.window
   if (SIZE_BY.includes(raw.sizeBy)) p.sizeBy = raw.sizeBy
   for (const [k, [, lo, hi]] of Object.entries(THRESHOLDS)) {
@@ -409,6 +417,26 @@ function span(completed) {
   return lo == null ? 0 : hi - lo
 }
 
+// A season watched through once: every episode finished, and none finished
+// again `gap` days or more after its first time. However long that took (a
+// pilot, then the rest a month later), it's one watch, never Regular (P16
+// amendment 1).
+// Only what's certain: a play with no episode number can't say which came
+// back, and a season with an episode unfinished could be a sitcom rewatched at
+// random, so both stay Regular by their span. A resume the next day isn't a
+// second watch, which is why a repeat needs the gap.
+function onePass(unit, completed, done, of, gap) {
+  if (unit.service !== 'sonarr' || done < of) return false
+  const first = new Map(), latest = new Map()
+  for (const [day, , ep] of completed) {
+    if (ep == null) return false
+    if (!first.has(ep) || day < first.get(ep)) first.set(ep, day)
+    if (!latest.has(ep) || day > latest.get(ep)) latest.set(ep, day)
+  }
+  for (const [ep, day] of first) if (latest.get(ep) - day >= gap) return false
+  return true
+}
+
 // The share of a play that counts as finished, as a percentage.
 const finishedPct = prefs => (isInt(prefs?.finishedPct) ? prefs.finishedPct : FINISHED_PCT)
 
@@ -434,7 +462,8 @@ export function classifyUnit(unit, ctx) {
   if (completed.length) {
     // Regular first: a show watched all year is also watched every December.
     const lastDone = maxDay(completed)
-    if (spanDays >= prefs.regularGapDays && today - lastDone <= prefs.regularMonths * MONTH) {
+    if (spanDays >= prefs.regularGapDays && today - lastDone <= prefs.regularMonths * MONTH
+        && !onePass(unit, completed, done, of, prefs.regularGapDays)) {
       return out('regular')
     }
     const month = seasonal(unit, completed, today)
@@ -588,6 +617,64 @@ export function selectionOf(selected, groups, ignored, pruned) {
     shows: showEntries(titles),
     ignored: ignored.filter(e => selected.has(`i:${e.id}`)),
     pruned: pruned.filter(r => selected.has(`d:${r.id}`)),
+  }
+}
+
+// ── Leaving Soon (P21) ───────────────────────────────────────────────────────
+//
+// A collection in Plex holding the top candidates, so the people who watch can
+// see what may go. The ranking is this page's, so the page sends the list, and
+// Plex changes only when the user presses Update. `data.leaving` is what the
+// last update put there: `{titles: [{units, title, sub, since, found}], size,
+// updated_at, collections, problems}`.
+
+export const LEAVING_SIZES = [10, 20, 50, 100]
+export const LEAVING_SIZE = 20
+
+// What Update posts: the first `n` candidates as ranked and filtered on screen.
+export const leavingTitles = (ranked, n) => ignoreEntries(ranked.slice(0, n))
+
+// When each unit went in, `{unit as JSON: since}`, the earliest where a unit is
+// in two stored titles.
+export function leavingSince(state) {
+  const out = new Map()
+  for (const t of state?.titles || []) {
+    for (const u of t.units || []) {
+      const k = JSON.stringify(u)
+      if (t.since && (!out.has(k) || t.since < out.get(k))) out.set(k, t.since)
+    }
+  }
+  return out
+}
+
+// A group's: the earliest of its units', or null when none is in it.
+export function groupLeaving(g, since) {
+  let best = null
+  for (const id of g.unitIds) {
+    const s = since.get(JSON.stringify(id))
+    if (s && (best == null || s < best)) best = s
+  }
+  return best
+}
+
+// How what's in Plex compares with the top `n` now. `left`: stored titles no
+// longer in the top `n` that are still in the library (the next update takes
+// them out). `fresh`: titles in the top `n` that aren't in it yet. `gone`:
+// stored titles no longer in the library at all (deleted, or the arr dropped
+// them). `missing`: stored titles Plex couldn't find, so they aren't in it.
+// A stored title and a group are the same title when they share a unit,
+// since a group can re-form as torrents come and go.
+export function leavingDiff(state, ranked, n, groups) {
+  const titles = state?.titles || []
+  const top = new Set(ranked.slice(0, n).flatMap(g => g.unitIds.map(u => JSON.stringify(u))))
+  const known = new Set(groups.flatMap(g => g.unitIds.map(u => JSON.stringify(u))))
+  const ids = t => (t.units || []).map(u => JSON.stringify(u))
+  const stored = new Set(titles.flatMap(ids))
+  return {
+    left: titles.filter(t => ids(t).some(k => known.has(k)) && !ids(t).some(k => top.has(k))).length,
+    fresh: ranked.slice(0, n).filter(g => !g.unitIds.some(u => stored.has(JSON.stringify(u)))).length,
+    gone: titles.filter(t => !ids(t).some(k => known.has(k))).length,
+    missing: titles.filter(t => t.found === false).length,
   }
 }
 

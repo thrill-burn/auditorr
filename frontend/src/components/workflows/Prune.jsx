@@ -15,6 +15,7 @@ import {
   uploadSince, uploadEstimatedBefore, withClassLevel, classesAtDefaults, withClassDefaults, classTally,
   levelOf, pileOf, seasonLabel, libraryStats, badges, typicalText, summaryText,
   ignoreEntries, ignoredRows, selectionOf,
+  leavingTitles, leavingSince, groupLeaving, leavingDiff, isoDay, LEAVING_SIZES, LEAVING_SIZE,
   PRESETS, WEIGHT_KEYS, WINDOWS, IDLE_MONTHS, THRESHOLDS, CLASSES, CLASS_KEYS, GATES, SIZE_FIELD, agoText, dayText,
 } from './pruneRules'
 
@@ -207,7 +208,7 @@ function readouts(g, today, prefs, picked) {
 }
 
 // Three lines: the title, what stands out about it, and that in a sentence.
-function GroupRow({ g, rank, today, prefs, picked, lib, last, checked, onToggle }) {
+function GroupRow({ g, rank, today, prefs, picked, lib, last, checked, onToggle, leaving }) {
   const candidate = g.pile === 'candidate'
   const shownUnit = g.units.find(u => u.c.cls === g.cls) || g.units[0]
   const label = g.gate ? GATES[g.gate] : CLASSES[g.cls]?.label || g.cls
@@ -227,6 +228,12 @@ function GroupRow({ g, rank, today, prefs, picked, lib, last, checked, onToggle 
   if (g.outside.length && g.onPicked) notes.push(`Also on ${g.outside.join(', ')}, which the upload above leaves out.`)
   if (g.units.length > 1 && g.others.length === 0 && g.sub) notes.push('One torrent holds these seasons, so they go together.')
   if (g.others.length) notes.push(`One torrent holds these titles, so they go together: ${[g.title, ...g.others].join(', ')}.`)
+  // In Plex's Leaving Soon (P21): since when, and whether the next update keeps it.
+  const since = leaving?.since(g)
+  if (since) {
+    notes.push(`In Leaving Soon in Plex since ${dayText(isoDay(since.slice(0, 10)), today)}${
+      leaving.keeps(g) ? '.' : `. The next update takes it out, since it isn't in the top ${leaving.size} now.`}`)
+  }
   const indent = { paddingLeft: rank != null ? 61 : 25 }
 
   return (
@@ -265,7 +272,7 @@ function GroupRow({ g, rank, today, prefs, picked, lib, last, checked, onToggle 
 }
 
 // `shown` is the rows on screen, which is all the heading's checkbox selects.
-function Pile({ title, color, meta, desc, groups, shown, onShowAll, selected, onToggle, ranked, today, prefs, picked, lib }) {
+function Pile({ title, color, meta, desc, groups, shown, onShowAll, selected, onToggle, ranked, today, prefs, picked, lib, leaving }) {
   if (!groups.length) return null
   const keys = shown.map(g => g.key)
   const every = keys.every(k => selected.has(k))
@@ -276,7 +283,7 @@ function Pile({ title, color, meta, desc, groups, shown, onShowAll, selected, on
       <div style={{ background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 'var(--rl)', boxShadow: 'var(--elev-1)', overflow: 'hidden' }}>
         {shown.map((g, i) => (
           <GroupRow key={g.id} g={g} rank={ranked ? i + 1 : null} today={today} prefs={prefs}
-            picked={picked} lib={lib} last={i === shown.length - 1}
+            picked={picked} lib={lib} last={i === shown.length - 1} leaving={leaving}
             checked={selected.has(g.key)} onToggle={() => onToggle([g.key])} />
         ))}
       </div>
@@ -305,7 +312,7 @@ function ClassRule({ cls, prefs, field }) {
   switch (cls) {
     case 'unknown': return <>Plex can't place it, or the watch history couldn't be read.</>
     case 'kept': return <>It has your keep label in Plex, or your keep tag in Sonarr or Radarr (both set in Settings).</>
-    case 'regular': return <>Finished plays spread across {field('regularGapDays', 'days')} or more, the latest within {field('regularMonths', 'months', '.')}</>
+    case 'regular': return <>Finished plays spread across {field('regularGapDays', 'days')} or more, the latest within {field('regularMonths', 'months', '.')} A season watched through once doesn't count, however long it took.</>
     case 'seasonal': return <>The same film or episode finished again a year or more later, within three weeks of the same date. It lapses after two years without one.</>
     case 'upnext': return <>Never played, and someone played an earlier season of the show in the last {field('recentDays', 'days', '.')}</>
     case 'new': return <>Never played, and added under {n('newDays', 'day')} ago.</>
@@ -518,6 +525,61 @@ function RankOptions(props) {
   )
 }
 
+// ── Leaving Soon (P21) ───────────────────────────────────────────────────────
+//
+// The top candidates, as ranked and filtered on screen, in a collection in Plex
+// that everyone sees on Home: one per library, since a Plex collection is. It
+// changes only when Update is pressed, so the row says how it compares with the
+// ranking now, which can move with every weight.
+
+const SIZE_OPTIONS = LEAVING_SIZES.map(n => ({ value: n, label: `Top ${n}` }))
+
+function leavingLines(state, diff, size, filtered, today) {
+  const cols = Object.values(state?.collections || {})
+  const titles = state?.titles || []
+  if (!cols.length) {
+    return [`Puts the top ${size} candidates, as ranked${filtered ? ' and filtered' : ''} here, in a Leaving Soon collection in Plex `
+      + "on everyone's Home, so the people who watch can see what may go. Nothing in Plex changes until you press it."]
+  }
+  const inPlex = titles.filter(t => t.found !== false).length
+  const libs = cols.length > 1 ? ` across ${cols.length} libraries` : ''
+  const when = state.updated_at ? `, updated ${dayText(isoDay(state.updated_at.slice(0, 10)), today)}` : ''
+  const lines = [`${plural(inPlex, 'title')} in Leaving Soon${libs}${when}.`]
+  const moved = [
+    diff.left > 0 && `${plural(diff.left, 'title')} in it ${diff.left === 1 ? "isn't" : "aren't"} in the top ${size} now`,
+    diff.fresh > 0 && `${plural(diff.fresh, 'title')} in the top ${size} ${diff.fresh === 1 ? "isn't" : "aren't"} in it`,
+    diff.gone > 0 && `${plural(diff.gone, 'title')} in it ${diff.gone === 1 ? 'has' : 'have'} left the library`,
+  ].filter(Boolean)
+  lines.push(moved.length ? `Since then, ${listText(moved)}. Update makes it the top ${size} again.`
+    : `It holds the top ${size} as ranked now.`)
+  if (diff.missing > 0) lines.push(`Plex couldn't find ${plural(diff.missing, 'title')}, so ${diff.missing === 1 ? "it isn't" : "they aren't"} in the collection.`)
+  if (cols.some(c => c.pinned === false)) {
+    lines.push("It isn't on Home: Plex didn't pin it, which needs Plex Pass on the server's owner. It's in each library's Collections.")
+  }
+  return lines
+}
+
+function LeavingSoon({ state, diff, size, setSize, filtered, today, canUpdate, busy, onUpdate, onClear }) {
+  const inPlex = Object.keys(state?.collections || {}).length > 0
+  const lines = leavingLines(state, diff, size, filtered, today)
+  return (
+    <div data-prune-leaving-row style={{ borderTop: '1px solid var(--border)', paddingTop: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
+      <Row label="Leaving Soon">
+        <Segmented size="lg" label="How many candidates go in Leaving Soon" value={size} options={SIZE_OPTIONS}
+          onChange={setSize} />
+        <Button onClick={onUpdate} disabled={busy || !canUpdate}
+          title={canUpdate ? undefined : 'No candidate to put in it'}>
+          {busy ? 'Updating…' : inPlex ? 'Update in Plex' : 'Put in Plex'}
+        </Button>
+        {inPlex && <Button variant="ghost" onClick={onClear} disabled={busy}>Take out of Plex</Button>}
+      </Row>
+      <div data-prune-leaving style={{ ...CAPTION, paddingLeft: LABEL_W + 12, display: 'flex', flexDirection: 'column', gap: 2 }}>
+        {lines.map(l => <span key={l}>{l}</span>)}
+      </div>
+    </div>
+  )
+}
+
 // ── The page ─────────────────────────────────────────────────────────────────
 
 const SOURCE_NAME = { tautulli: 'Tautulli', plex: 'Plex' }
@@ -532,6 +594,10 @@ export default function Prune({ onNavigate }) {
   const [whole, setWhole] = useState({})        // the piles showing every row
   const [aside, setAside] = useState({})        // which of Ignored and Deleted are open
   const [busy, setBusy] = useState(false)
+  // Leaving Soon: how many go in, picked here (else the last update's), and
+  // whether an update is on its way.
+  const [leaveSize, setLeaveSize] = useState(null)
+  const [leaving, setLeaving] = useState(false)
   // A delete: the titles its dialog was opened on, then the operation, which
   // goes on when the dialog is closed or the page is left.
   const [deleting, setDeleting] = useState(null)
@@ -588,6 +654,15 @@ export default function Prune({ onNavigate }) {
   const today = data?.today
   const ignored = useMemo(() => ignoredRows(data?.ignored, allGroups), [data, allGroups])
   const pruned = useMemo(() => data?.pruned || [], [data])
+  const leaveN = leaveSize ?? data?.leaving?.size ?? LEAVING_SIZE
+  const leaveDiff = useMemo(() => leavingDiff(data?.leaving, ranked, leaveN, allGroups), [data, ranked, leaveN, allGroups])
+  // What each row says about it: when it went in, and whether Update keeps it.
+  const leaveRows = useMemo(() => {
+    if (!data?.leaving?.titles?.length) return null
+    const since = leavingSince(data.leaving)
+    const top = new Set(ranked.slice(0, leaveN).map(g => g.key))
+    return { size: leaveN, since: g => groupLeaving(g, since), keeps: g => top.has(g.key) }
+  }, [data, ranked, leaveN])
 
   const shown = useMemo(() => {
     const rows = (k, gs) => (whole[k] ? gs : gs.slice(0, SHOWN))
@@ -651,6 +726,28 @@ export default function Prune({ onNavigate }) {
       setSelected(new Set())
     }
     if (problems.length) toast([...new Set(problems)].join(' '), 'error', 10000)
+  }
+
+  // ── Leaving Soon ──
+  // The list this page was built from goes with it, as a delete's check sends
+  // it: one the server no longer holds is read again, and Update pressed again.
+  const updateLeaving = async clear => {
+    setLeaving(true)
+    try {
+      const r = await api.pruneLeaving(clear ? { titles: [] }
+        : { generated_at: data.generated_at, size: leaveN, titles: leavingTitles(ranked, leaveN) })
+      setData(d => ({ ...d, leaving: r.leaving }))
+      const held = (r.leaving?.titles || []).filter(t => t.found !== false).length
+      const said = clear ? 'Leaving Soon is out of Plex.'
+        : `Leaving Soon in Plex holds ${plural(held, 'title')}.${r.skipped ? ` ${plural(r.skipped, 'title')} ${r.skipped === 1 ? 'was' : 'were'} left out: ignored, kept, or not placed in Plex since the list was built.` : ''}`
+      toast(said, r.leaving?.problems?.length || r.skipped ? 'warning' : 'success')
+      if (r.leaving?.problems?.length) toast(r.leaving.problems.join(' '), 'warning', 10000)
+    } catch (e) {
+      toast(e.code === 'stale' ? "The list changed since it was built, so it's being read again. Press Update once it's back." : e.message,
+        e.code === 'stale' ? 'warning' : 'error', 10000)
+      if (e.code === 'stale') load(false)
+    }
+    setLeaving(false)
   }
 
   // ── Deleting ──
@@ -725,7 +822,7 @@ export default function Prune({ onNavigate }) {
   const filtered = isFiltered(use.filter)
   const unknownHidden = onWatch(use.filter) ? listed.filter(g => g.pile === 'unknown').length : 0
   const typical = lib.n ? typicalText(lib, use.prefs, formatBytes) : null
-  const pile = { selected, onToggle: toggle, today, prefs: use.prefs, picked, lib }
+  const pile = { selected, onToggle: toggle, today, prefs: use.prefs, picked, lib, leaving: leaveRows }
   const tooMany = sel.candidates.length > most
   const running = !!opId && !ended
   const summary = [
@@ -818,6 +915,9 @@ export default function Prune({ onNavigate }) {
                 <Button size="sm" variant="ghost" onClick={() => setFilter(withoutFilters(filter))}>Clear filters</Button>
               </div>
             )}
+            <LeavingSoon state={data.leaving} diff={leaveDiff} size={leaveN} setSize={setLeaveSize}
+              filtered={filtered} today={today} canUpdate={ranked.length > 0 && !!w?.ok} busy={leaving}
+              onUpdate={() => updateLeaving(false)} onClear={() => updateLeaving(true)} />
           </div>
 
           {(ignored.length > 0 || pruned.length > 0) && (

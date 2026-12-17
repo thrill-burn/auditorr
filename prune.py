@@ -14,6 +14,7 @@ so there would be nothing to build it for.
 
 import base64
 import hashlib
+import json
 import logging
 import os
 from array import array
@@ -1009,6 +1010,96 @@ def add_ignored(entries, wanted, at, new_id):
                     'sub': str(w.get('sub') or '')[:_LABEL_MAX]})
         added += 1
     return out[-IGNORED_MAX:], added
+
+
+# ── Leaving Soon (P21) ───────────────────────────────────────────────────────
+#
+# A collection in Plex, one per library, holding the page's top candidates and
+# shown on everyone's Home, so the people who watch can see what may go. The
+# ranking is the browser's (P8), so the page posts the list and nothing changes
+# in Plex until the user presses Update. Only auditorr's own collections are
+# ever changed: they're remembered by Plex's rating key, never found by title.
+# A title's Plex items are the ones the page's job placed it by (`join_watch`'s
+# `keys`): a movie's own item, and a season of the show in its series' folder.
+
+LEAVING_KEY = 'prune_leaving'
+LEAVING_MAX = 100
+LEAVING_TITLE = 'Leaving Soon'
+LEAVING_SUMMARY = ('These may be deleted soon to make room. Watch them while they\'re here, '
+                   'or ask to keep one.')
+
+
+def leaving_wanted(keys):
+    """What one title is in Plex, from its units' `join_watch` keys: `(movie
+    keys, [(show key, season)])`, each in order and once. A season of None is
+    how an episode that didn't say its season is matched (P20), and names none."""
+    movies, seasons = [], []
+    for unit_keys in keys:
+        for k in unit_keys:
+            if k[0] == 'm' and k[1] and k[1] not in movies:
+                movies.append(k[1])
+            elif k[0] == 's' and k[1] and isinstance(k[2], int) and (k[1], k[2]) not in seasons:
+                seasons.append((k[1], k[2]))
+    return movies, seasons
+
+
+def leaving_changes(want, stored, have):
+    """What to change in Plex so its Leaving Soon collections hold `want`.
+
+    `want` is `{section: (kind, [rating keys])}`, `stored` the collections
+    auditorr made, `{section: {'key', 'kind', …}}`, and `have` what each of
+    those holds now: `{section: [rating keys]}`, None where Plex doesn't have it
+    any more (someone deleted it). Returns, section by section,
+    `('delete', section, key)`, `('create', section, kind, keys)` and
+    `('update', section, key, add, remove)`. A collection Plex lost is made
+    again; one left with nothing to hold is deleted, not kept empty; one of
+    another kind (which a section can't hold) is replaced.
+    """
+    out = []
+    for section in sorted(set(want) | set(stored), key=str):
+        kind, keys = want.get(section, (None, []))
+        mine = stored.get(section)
+        held = have.get(section) if mine else None
+        if mine and held is not None and (not keys or mine.get('kind') != kind):
+            out.append(('delete', section, mine['key']))
+            mine = None
+        elif mine and held is None:
+            mine = None
+        if not keys:
+            continue
+        if mine is None:
+            out.append(('create', section, kind, list(keys)))
+            continue
+        now, wanted = set(held), set(keys)
+        add = [k for k in keys if k not in now]
+        remove = [k for k in held if k not in wanted]
+        if add or remove:
+            out.append(('update', section, mine['key'], add, remove))
+    return out
+
+
+def leaving_entries(prev, titles, now):
+    """The titles stored as in Leaving Soon, in order, each with `since`: when
+    the first of its units went in. Kept across updates by unit, so a title that
+    stays in keeps its date though its row re-formed (a torrent came or went).
+    A title Plex couldn't find (`found` False) isn't in it, so it has no date
+    and gives none to the next update."""
+    since = {}
+    for t in prev or ():
+        if t.get('found') is False:
+            continue
+        for u in t.get('units') or ():
+            k = json.dumps(u)
+            if t.get('since') and (k not in since or t['since'] < since[k]):
+                since[k] = t['since']
+    out = []
+    for t in titles:
+        if t.get('found') is False:
+            out.append({**t, 'since': None})
+            continue
+        dates = [since[json.dumps(u)] for u in t['units'] if json.dumps(u) in since]
+        out.append({**t, 'since': min(dates) if dates else now})
+    return out
 
 
 # ── Deleting (P19, P20) ──────────────────────────────────────────────────────

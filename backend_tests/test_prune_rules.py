@@ -108,6 +108,25 @@ SEASON_CASES = [
     # A season's plays with no episode number can't say what came back.
     season(35, 1, plays=[(_day(date(2024, 12, 20)), 100, None), (_day(date(2025, 12, 22)), 100, None)]),
 ]
+# P16 amendment 1: a season watched through once is one watch, however long it
+# took. Eight episodes: the pilot 98 days ago, the rest a month later.
+_ONE_PASS = [(TODAY - 98, 100, 1), (TODAY - 68, 100, 2)] + [(TODAY - 63 + i, 100, e) for i, e in enumerate(range(3, 9))]
+REGULAR_CASES = [
+    season(40, 1, files=8, plays=_ONE_PASS),
+    # The same, with episode 3 finished again 40 days after the first time.
+    season(41, 1, files=8, plays=_ONE_PASS + [(TODAY - 23, 100, 3)]),
+    # Stopped at 87% overnight and finished the next day: a resume, not a rewatch.
+    season(42, 1, files=8, plays=_ONE_PASS + [(TODAY - 60, 87, 7)]),
+    # Seven of eight finished: a slow watch or a sitcom rewatched at random, no telling.
+    season(43, 1, files=8, plays=[p for p in _ONE_PASS if p[2] != 8]),
+    # No episode numbers: nothing says each was finished once.
+    season(44, 1, files=8, plays=[(d, pct, None) for d, pct, _ in _ONE_PASS]),
+    # Episode 3 again 20 days after the first time: under the 30-day gap a
+    # repeat too soon to count, over 14 days one that does.
+    season(45, 1, files=8, plays=_ONE_PASS + [(TODAY - 43, 100, 3)]),
+    # Every episode once, and weeks later a play that doesn't say which one.
+    season(46, 1, files=8, plays=_ONE_PASS + [(TODAY - 20, 100, None)]),
+]
 # P18: what an ignore entry covers, asked of both languages: the page leaves a
 # title off its list by one, and a delete refuses it by the other.
 _MOVIE, _S1, _S2 = ['r', 'radarr', 1, None], ['s', 'sonarr', 4, 1], ['s', 'sonarr', 4, 2]
@@ -122,6 +141,7 @@ PAYLOAD = {
     'trackers': ['a.example', 'h.example', 'u.example'],
     'tracker_rules': {'h.example': {'min_seed_days': 14}},
     'season_cases': SEASON_CASES,
+    'regular_cases': REGULAR_CASES,
 }
 
 SCRIPT = r"""
@@ -214,7 +234,39 @@ const p18 = (() => {
     pack: [R.ignoredBy(ignored, [unit(3), unit(9)])?.id, R.ignoredBy(ignored, [unit(3)]), R.ignoredBy(undefined, [unit(3)])],
   }
 })()
+// P21: Leaving Soon. Stored: the first ranked title, one that has left the
+// library, and the third ranked, which Plex couldn't find.
+const p21 = (() => {
+  const ranked = R.rankCandidates(groups)
+  const unit = i => R.unitId(payload.units[i])
+  const state = { titles: [
+    { units: ranked[0].unitIds, title: 'a', sub: '', since: '2026-12-01T10:00:00', found: true },
+    { units: [['radarr', 'radarr', 999, null]], title: 'b', sub: '', since: '2026-12-02T10:00:00', found: true },
+    { units: ranked[2].unitIds, title: 'c', sub: '', since: '2026-12-03T10:00:00', found: false },
+  ] }
+  const since = R.leavingSince(state)
+  return {
+    ranked: ranked.map(g => [g.id, g.unitIds, g.title, g.sub]),
+    titles: R.leavingTitles(ranked, 2),
+    all: R.leavingTitles(ranked, 100).length,
+    diff2: R.leavingDiff(state, ranked, 2, groups),
+    diff3: R.leavingDiff(state, ranked, 3, groups),
+    none: R.leavingDiff(null, ranked, 2, groups),
+    since: groups.map(g => [g.id, R.groupLeaving(g, since)]),
+    earliest: R.leavingSince({ titles: [{ units: [unit(9)], since: '2026-12-05' }, { units: [unit(9)], since: '2026-12-01' }] })
+      .get(JSON.stringify(unit(9))),
+    sizes: [R.LEAVING_SIZES, R.LEAVING_SIZE],
+    // The page opens on Custom (P21): version 1's Watched was its default.
+    prefs: [R.normalizePrefs(null),
+            R.normalizePrefs({ version: 1, preset: 'watched', weights: { size: 1, watch: 3, yield: 1, age: 1 }, window: 30, classes: { shelf: 'never' } }),
+            R.normalizePrefs({ version: 1, preset: 'space', window: 30 }),
+            R.normalizePrefs({ version: 1, preset: 'seed' }),
+            R.normalizePrefs({ version: 2, preset: 'watched' }),
+            R.normalizePrefs({ version: 3, preset: 'space' })],
+  }
+})()
 console.log(JSON.stringify({
+  p21,
   p18,
   p16,
   classes: payload.units.map(u => R.classifyUnit(u, ctx)),
@@ -304,6 +356,8 @@ console.log(JSON.stringify({
                   R.uploadEstimatedBefore(payload, 90),
                   R.uploadEstimatedBefore({ ...estPayload, uploads: { estimated: true } }, 90)] },
   seasonCases: payload.season_cases.map(u => R.classifyUnit(u, ctx)),
+  regularCases: payload.regular_cases.map(u => R.classifyUnit(u, ctx)),
+  regularGap14: payload.regular_cases.map(u => R.classifyUnit(u, { ...ctx, prefs: { ...prefs, regularGapDays: 14 } })),
   gates: R.GATES,
   busy: [busyCls.cls, busyMs],
   prefs: [R.normalizePrefs({ version: 1, preset: 'custom', weights: { size: 3, watch: 0, yield: 9, age: 'x' }, window: 45, newDays: -1, doneMonths: 12 }),
@@ -377,6 +431,24 @@ class PruneRulesTests(unittest.TestCase):
         self.assertEqual(got[3], ('seasonal', 'December'))
         self.assertEqual(got[4][0], 'done', 'no return for three years')
         self.assertNotEqual(got[5][0], 'seasonal', 'no episode number, nothing to match')
+
+    def test_a_season_watched_through_once_is_never_regular(self):
+        """P16 amendment 1: Regular is watching again. A season with every
+        episode finished, none again weeks later, is one watch, however long
+        it took, so it follows Watched recently's priority, not Regular's."""
+        got = [c['cls'] for c in self.got['regularCases']]
+        self.assertEqual(got[0], 'recent', 'the pilot, then the rest a month later')
+        self.assertEqual(self.got['regularCases'][0]['span'], 40, 'its plays still span 40 days')
+        self.assertEqual(got[1], 'regular', 'an episode watched again 40 days later')
+        self.assertEqual(got[2], 'recent', 'a resume the next day is no rewatch')
+        self.assertEqual(got[3], 'regular', 'an episode unfinished: no telling, so its span decides')
+        self.assertEqual(got[4], 'regular', 'no episode numbers: no telling')
+        self.assertEqual(got[5], 'recent', 'back 20 days later, under the 30-day gap')
+        self.assertEqual(got[6], 'regular', 'a later play with no episode number could be a rewatch')
+        gap14 = [c['cls'] for c in self.got['regularGap14']]
+        self.assertEqual(gap14[5], 'regular', 'back 20 days later, over a 14-day gap')
+        self.assertEqual(gap14[0], 'recent', 'one pass is one pass whatever the gap')
+        self.assertEqual(self.got['classes'][3]['cls'], 'regular', 'a film finished twice is a rewatch')
 
     def test_a_client_that_did_not_answer_protects_every_group_with_a_torrent(self):
         offline = {gid: (pile, kinds, gate) for gid, pile, kinds, gate in self.got['offline']}
@@ -476,13 +548,60 @@ class PruneRulesTests(unittest.TestCase):
         self.assertEqual(custom['window'], 90)
         self.assertEqual(custom['newDays'], 60)
         self.assertEqual(custom['doneMonths'], 12)
-        self.assertEqual(old['preset'], 'watched', 'another version is not read')
+        self.assertEqual(old['preset'], 'custom', 'another version is not read')
         self.assertEqual(seed['weights'], {'size': 1, 'watch': 1, 'yield': 3, 'age': 0},
                          "a preset's weights are the preset's")
-        self.assertEqual(blocked['preset'], 'watched')
+        self.assertEqual(blocked['preset'], 'custom')
         self.assertEqual(stored['preset'], 'custom')
         self.assertEqual(stored['weights']['yield'], 0)
         self.assertEqual(self.got['wrote'], 'ok')
+
+    # ── P21: Leaving Soon, and the page opening on Custom ───────────────────
+
+    def test_the_page_opens_on_custom_with_the_approved_weights(self):
+        fresh, v1_watched, v1_space, v1_seed, v2_watched, v3 = self.got['p21']['prefs']
+        self.assertEqual((fresh['version'], fresh['preset']), (2, 'custom'))
+        self.assertEqual(fresh['weights'], {'size': 1, 'watch': 3, 'yield': 1, 'age': 1},
+                         "Custom starts from Watched's weights, the order the ranking was approved on")
+        self.assertEqual(v1_watched['preset'], 'custom', "version 1's Watched was its default, not a pick")
+        self.assertEqual(v1_watched['weights'], {'size': 1, 'watch': 3, 'yield': 1, 'age': 1})
+        self.assertEqual((v1_watched['window'], v1_watched['classes']['shelf']), (30, 'never'),
+                         'the rest of a version 1 pref is kept')
+        self.assertEqual(v1_space['preset'], 'space', 'a ranking someone picked stays picked')
+        self.assertEqual(v1_space['window'], 30)
+        self.assertEqual(v1_seed['preset'], 'seed')
+        self.assertEqual(v2_watched['preset'], 'watched', 'Watched picked under version 2 is a pick')
+        self.assertEqual(v3['preset'], 'custom', 'a version from the future is not read')
+
+    def test_leaving_soon_is_the_top_n_as_ranked(self):
+        p = self.got['p21']
+        ranked = p['ranked']
+        self.assertGreaterEqual(len(ranked), 3)
+        self.assertEqual([t['units'] for t in p['titles']], [r[1] for r in ranked[:2]])
+        for t, r in zip(p['titles'], ranked):
+            self.assertTrue(t['title'].startswith(r[2]), 'a merged row names its first title')
+            self.assertEqual(t['sub'], r[3])
+        self.assertEqual(p['all'], len(ranked), 'past the end is every candidate')
+        self.assertEqual(p['sizes'], [[10, 20, 50, 100], 20])
+
+    def test_leaving_soon_says_what_has_moved_since_the_update(self):
+        p = self.got['p21']
+        ranked = p['ranked']
+        d2, d3, none = p['diff2'], p['diff3'], p['none']
+        # Top 2: the first is in; the third ranked, stored, has dropped out;
+        # the second is new; the stored one no longer in the library is gone.
+        self.assertEqual(d2['left'], 1, 'the third ranked is stored but not in the top 2')
+        self.assertEqual(d2['fresh'], 1, 'the second ranked is not stored')
+        self.assertEqual(d2['gone'], 1)
+        self.assertEqual(d2['missing'], 1, 'Plex could not find one')
+        self.assertEqual((d3['left'], d3['fresh'], d3['gone']), (0, 1, 1))
+        self.assertEqual((none['left'], none['gone'], none['missing']), (0, 0, 0))
+        self.assertEqual(none['fresh'], 2)
+        since = dict((gid, s) for gid, s in p['since'])
+        self.assertEqual(since[ranked[0][0]], '2026-12-01T10:00:00')
+        self.assertEqual(since[ranked[2][0]], '2026-12-03T10:00:00')
+        self.assertIsNone(since[ranked[1][0]])
+        self.assertEqual(p['earliest'], '2026-12-01', 'a unit stored twice keeps its earliest date')
 
     # ── P16: each class's prune priority ────────────────────────────────────
 
