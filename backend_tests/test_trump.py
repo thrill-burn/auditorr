@@ -11,7 +11,7 @@ from arr import (
 
 
 class TrumpReplacementRankingTests(unittest.TestCase):
-    """Step 4: the replacement on the tracker that sent the PM is the one to grab
+    """Step 3: the replacement on the tracker that sent the PM is the one to grab
     — first, and pre-selected — with another tracker's copy the cross-seed edge
     case. Asked for by the user, 2026-09-13. Fixtures from a real PM (QA-5)."""
 
@@ -67,7 +67,7 @@ class TrumpReplacementRankingTests(unittest.TestCase):
 
 
 class TrumpReleaseBrowseTests(unittest.TestCase):
-    """TR19 — step 4 lists every release the arr returned, the PM's tracker
+    """TR19 — step 3 lists every release the arr returned, the PM's tracker
     first. Fixtures from two of the user's PMs (2026-09-28): an anime film the
     PM's tracker lists group-first, and a REPACK Radarr lists by file name."""
 
@@ -173,7 +173,7 @@ class TrumpReleaseBrowseTests(unittest.TestCase):
 
 
 class TrumpedCandidatesTests(unittest.TestCase):
-    """TR20 — step 3's picker: every client torrent that clears the title gate,
+    """TR20 — step 2's picker: every client torrent that clears the title gate,
     the PM's tracker first, and never the replacement pre-selected for deletion.
     Asked for by the user, 2026-09-28: "PMs tracker should always lead"."""
 
@@ -774,7 +774,7 @@ class MetadataBlockNameTests(unittest.TestCase):
     """TR26 — a tracker that names a release `Title (Year) (…metadata… - Encoder
     GRP)`. The PM spells the same release scene-style, and the encoder, the
     language and the group were title words, so a one-word title shared 1 of 4
-    words, under the gate, and step 3 found no torrent."""
+    words, under the gate, and step 2 found no torrent."""
 
     PM = 'Lantern 1962 2160p UHD BluRay DD+ 5.1 DV HDR x265-GRP'
     NEW = 'Lantern 1962 Hybrid 2160p UHD BluRay FLAC 1.0 DV HDR10+ x265-OTHER'

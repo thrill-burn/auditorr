@@ -936,6 +936,8 @@ def _prune_config(data, existing):
         'PRUNE_TRACKER_RULES': rules,
         'PRUNE_KEEP_LABEL':  text('PRUNE_KEEP_LABEL'),
         'PRUNE_KEEP_TAG':    text('PRUNE_KEEP_TAG'),
+        'ALLOW_LIBRARY_DELETE': bool(data.get('ALLOW_LIBRARY_DELETE',
+                                              existing.get('ALLOW_LIBRARY_DELETE', False))),
     }
 
 
@@ -2147,7 +2149,7 @@ def _ambiguous_registration_refusal(ambiguous):
     }), 409
 
 
-def _removal_ownership(cfg, rows, seed_regs):
+def _removal_ownership(cfg, rows, seed_regs, near=None, bound=None):
     """Everything removing these torrents could touch, and who else holds each file (S01).
 
     The question Trumped answers before a trump, asked with Trumped's primitives
@@ -2175,15 +2177,22 @@ def _removal_ownership(cfg, rows, seed_regs):
     instances is two registrations that can hold two different sets of bytes,
     and a hash-keyed map kept whichever came first. `_reg` gives the bare hash
     back where there are no instances, so a one-client answer is unchanged.
+
+    `near(rows, members)` and `bound` replace the pre-filter and how many file
+    lists it may ask for. Prune passes its own (`prune.near_torrents`): a season
+    of singles is sixty members of one size, which Trumped's 1% rule would fill
+    with other shows' episodes.
     """
+    near = near or _trump_candidates
+    bound = bound or _TRUMP_CANDIDATE_BOUND
     by_reg = {_reg(r): r for r in rows}
     seeds = [by_reg[k] for k in dict.fromkeys(seed_regs) if k in by_reg]
     paths, bounded, members = {}, False, list(seeds)
     for _ in range(_REMOVAL_ROUNDS):
-        candidates, prefilter = _trump_candidates(rows, members)
+        candidates, prefilter = near(rows, members)
         bounded = bounded or prefilter['bounded']
         fresh = [c for c in candidates if _reg(c) not in paths]
-        room = _TRUMP_CANDIDATE_BOUND - len(paths)
+        room = bound - len(paths)
         if len(fresh) > room:
             bounded, fresh = True, fresh[:max(room, 0)]
         if not fresh:
@@ -3245,7 +3254,7 @@ def _trump_find_arr_item(cfg, parsed, titles=None, name=''):
 # Client paths `search_release` will stat for one group. A season pack is a few
 # dozen; this only bounds what a request can make the container stat.
 _TRUMP_GROUP_PATHS_MAX = 2000
-# Names of the releases being removed, which step 4 marks among the arr's
+# Names of the releases being removed, which step 3 marks among the arr's
 # results — the PM's titles plus the group's torrent names.
 _TRUMP_OLD_TITLES_MAX = 200
 
@@ -3899,7 +3908,7 @@ def _trump_reverify(cfg, items, data, seen=None):
 
     A failed instance or an unusable seed listing is a 502, never a partial:
     those are not narrowed answers but missing ones. Seeds are the posted
-    `seed_hashes` (the torrents the user confirmed in step 3) when they are part
+    `seed_hashes` (the torrents the user confirmed in step 2) when they are part
     of the posted set, else every posted registration — with the confirmed
     seeds, a member that stopped sharing the payload drops out and is caught as
     shrunk. Membership is compared by **registration key** (S05): the same
@@ -3943,7 +3952,7 @@ def _trump_reverify(cfg, items, data, seen=None):
         return {
             "status": "error", "code": "group_changed", "added": added, "missing": missing,
             "message": f"The cross-seed group changed since you confirmed it — {' and '.join(parts)}. "
-                       "Nothing was removed. Go back to step 3 and confirm the group again.",
+                       "Nothing was removed. Go back to step 2 and confirm the group again.",
         }, 409
 
     if res['partial'] and not data.get('acknowledge_partial'):
@@ -5909,8 +5918,12 @@ def _prune_cache_key(cfg):
                       sort_keys=True, default=str)
 
 
-def _prune_build(cfg, phase):
-    """The page's answer (see `prune.join_watch`, `prune.torrent_facts`)."""
+def _prune_build(cfg, phase, ctx=None):
+    """The page's answer (see `prune.join_watch`, `prune.torrent_facts`).
+
+    `ctx`, a dict, is filled with what a delete's check reads beside it (P20):
+    the scan's units and groups with their registration keys, what Plex calls
+    each unit, and when the plays were read. None of it goes to the page."""
     import prune
     import watch
     from arr import fetch_arr_tag_labels
@@ -5925,6 +5938,7 @@ def _prune_build(cfg, phase):
     if row.get('unavailable'):
         return {**base, 'unavailable': row['unavailable']}
     gen = db_get_meta('audit_generation') or {}
+    facts_at = int(time.time())
 
     phase('arr')
     titles, title_errors = fetch_arr_all_titles_result(cfg)
@@ -5974,6 +5988,15 @@ def _prune_build(cfg, phase):
                                             baseline=db_load_upload_baseline())
     trackers = sorted({r['tracker'] for g in groups for r in g['regs'] if r.get('tracker')})
     rules = cfg.get('PRUNE_TRACKER_RULES') or {}
+    units = prune.unit_rows(row, titles, per)
+    if ctx is not None and per is not None:
+        try:
+            began = datetime.fromisoformat(str(gen.get('started') or gen.get('id'))).timestamp()
+        except ValueError:
+            began = 0.0
+        ctx.update(units=row['units'], groups=row['groups'], facts=units,
+                   keys=[u['keys'] for u in per], facts_at=facts_at,
+                   new_since=began - _PRUNE_NEW_MARGIN)
     return {
         **base,
         'generated_at': int(time.time()),
@@ -5990,7 +6013,7 @@ def _prune_build(cfg, phase):
                          'estimated': live_rows is not None},
         'trackers':     trackers,
         'tracker_rules': {t: rules[t] for t in trackers if t in rules},
-        'units':        prune.unit_rows(row, titles, per),
+        'units':        units,
         'groups':       groups,
     }
 
@@ -5999,7 +6022,7 @@ def _prune_run(job, cfg):
     def phase(name, done=None, total=None):
         job['phase'], job['done'], job['total'] = name, done, total
     try:
-        job['result'] = _prune_build(cfg, phase)
+        job['result'] = _prune_build(cfg, phase, job['ctx'])
         job['state'] = 'done'
     except Exception as e:
         log.warning("Prune: the page's job failed: %s", type(e).__name__)
@@ -6021,6 +6044,7 @@ def workflows_prune():
     cfg = db_load_config()
     key = _prune_cache_key(cfg)
     now = time.monotonic()
+    result = None
     with _prune_lock:
         job = _prune_job['job']
         if job is not None and job['state'] == 'running':
@@ -6028,16 +6052,728 @@ def workflows_prune():
                             'done': job['done'], 'total': job['total']})
         if job is not None and job['key'] == key and job['state'] == 'done' \
                 and now - job['finished_at'] < _PRUNE_CACHE_SECS:
-            return jsonify({**job['result'], 'state': 'done'})
-        if job is not None and job['key'] == key and job['state'] == 'error' \
+            result = job['result']
+        elif job is not None and job['key'] == key and job['state'] == 'error' \
                 and request.args.get('retry') != '1':
             return jsonify({'status': 'error', 'state': 'error', 'message': job['message']}), 502
-        job = {'key': key, 'state': 'running', 'phase': 'start', 'done': None, 'total': None,
-               'started_at': now, 'finished_at': None, 'result': None, 'message': None}
-        _prune_job['job'] = job
+        else:
+            job = {'key': key, 'state': 'running', 'phase': 'start', 'done': None, 'total': None,
+                   'started_at': now, 'finished_at': None, 'result': None, 'message': None, 'ctx': {}}
+            _prune_job['job'] = job
+    if result is not None:
+        # What's ignored or deleted is read now, so either shows at once.
+        return jsonify({**result, 'state': 'done', **_prune_page_state(cfg)})
     threading.Thread(target=_prune_run, args=(job, cfg), daemon=True).start()
     return jsonify({'status': 'success', 'state': 'running', 'phase': 'start',
                     'done': None, 'total': None})
+
+
+# ---------------------------------------------------------------------------
+# Prune's ignore list, delete and re-grab (PRUNE P18–P20)
+# ---------------------------------------------------------------------------
+#
+# auditorr still writes nothing under /data: library files go through the arr
+# that holds them, torrents and their files through the client. Two steps, each
+# an operation on a thread that the page polls, since a season's files can take
+# the arr minutes:
+#
+# * the **plan** reads every side live and changes nothing: each title ready, or
+#   refused and why, and what it would free;
+# * the **execute** takes a plan, and for each ready title reads it all again,
+#   refuses one that's changed, then unmonitors it, has the arr delete its
+#   library files, checks the torrents once more and removes them. Library
+#   first, so a delete that fails half way leaves the bytes in the torrents.
+
+_prune_ops = {}
+_prune_ops_lock = threading.Lock()
+_PRUNE_OP_TTL = 3600         # a finished operation stays readable for an hour
+_PRUNE_OPS_KEPT = 10
+_PRUNE_TITLES_MAX = 50       # titles one delete takes
+_PRUNE_FACTS_SECS = 3600     # the list a plan starts from can be this old
+_PRUNE_PLAN_SECS = 1800      # and the plan a delete starts from
+_PRUNE_LISTING_BOUND = 1500  # torrents one title's ownership check asks for their files
+_PRUNE_NEW_MARGIN = 86400    # "added since the scan" allows for the client's clock
+
+
+class _PruneStop(Exception):
+    """Something every title needs didn't answer, so none can be judged."""
+
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
+def _prune_client_name(cfg):
+    return 'qui' if cfg.get('TORRENT_SOURCE') == 'qui' else 'qBittorrent'
+
+
+def _prune_op_view(op):
+    """An operation as the page sees it, without what only the server needs."""
+    out = {k: v for k, v in op.items() if not k.startswith('_') and k != 'titles'}
+    out['titles'] = [{k: v for k, v in t.items() if not k.startswith('_')} for t in list(op['titles'])]
+    return out
+
+
+def _prune_new_op(kind, op_id, total, **extra):
+    """Callers hold `_prune_ops_lock`. Every key an operation or one of its
+    titles ever has is there from the start: a poll reads them while the thread
+    writes them, and a key appearing mid-read raises."""
+    now = time.time()
+    finished = sorted((o for o in _prune_ops.values() if o['finished_at']),
+                      key=lambda o: o['finished_at'], reverse=True)
+    for i, o in enumerate(finished):
+        if i >= _PRUNE_OPS_KEPT or now - o['finished_at'] > _PRUNE_OP_TTL:
+            _prune_ops.pop(o['id'], None)
+    op = {'id': op_id, 'kind': kind, 'state': 'running', 'done': 0, 'total': total,
+          'code': None, 'message': None, 'stopping': False, 'started_at': now,
+          'finished_at': None, 'titles': [], **extra}
+    _prune_ops[op_id] = op
+    return op
+
+
+def _prune_running(kind):
+    """The running operation of a kind, or None. Callers hold `_prune_ops_lock`."""
+    return next((o for o in _prune_ops.values() if o['kind'] == kind and o['state'] == 'running'), None)
+
+
+def _prune_page_state(cfg):
+    """What the page needs beside its facts, read when it asks and never cached:
+    what's ignored, what's been deleted, and whether deleting is allowed.
+
+    `gone` is every unit deleted since the last scan began. The scan's row still
+    lists them, so the page leaves them out until a scan that began later
+    publishes."""
+    import prune
+    records = db_get_meta(prune.HISTORY_KEY) or []
+    gen = db_get_meta('audit_generation') or {}
+    since = gen.get('started') or gen.get('id') or ''
+    with _prune_ops_lock:
+        op = _prune_running('execute')
+        running = op['id'] if op else None
+    return {
+        'ignored': db_get_meta(prune.IGNORED_KEY) or [],
+        'pruned':  prune.history_rows(records, {running} if running else set()),
+        'gone':    [u for r in records if r.get('deleted_at') and r['deleted_at'] >= since
+                    for u in r.get('units') or []],
+        'running': running,
+        'client':  _prune_client_name(cfg),
+        'can_delete': {'library': bool(cfg.get('ALLOW_LIBRARY_DELETE')),
+                       'torrents': bool(cfg.get('ALLOW_CLIENT_DELETE'))},
+        'titles_max': _PRUNE_TITLES_MAX,
+    }
+
+
+@app.route('/api/workflows/prune/ignore', methods=['POST'])
+@require_auth
+def workflows_prune_ignore():
+    """Take titles off Prune's list, or put them back (P18).
+
+    `{add: [{units: [[connection, service, arr id, season]], title, sub}],
+    remove: [entry id]}`. Answers the whole list. No scan is nudged: it changes
+    what the page shows, not what's counted."""
+    import prune
+    data = request.json or {}
+    add = [a for a in (data.get('add') or []) if isinstance(a, dict)]
+    remove = {str(r) for r in (data.get('remove') or [])}
+    if not add and not remove:
+        return jsonify({'status': 'error', 'message': 'Nothing to ignore or put back'}), 400
+    if any(prune.clean_units(a.get('units')) is None for a in add):
+        return jsonify({'status': 'error', 'message': 'That title could not be read'}), 400
+    counts = {}
+
+    def change(entries):
+        kept = [e for e in entries or [] if e.get('id') not in remove]
+        counts['removed'] = len(entries or []) - len(kept)
+        out, counts['added'] = prune.add_ignored(
+            kept, add, datetime.now().isoformat(timespec='seconds'), lambda: secrets.token_hex(6))
+        return out
+    entries = db_update_meta(prune.IGNORED_KEY, change)
+    log.info("Prune: %d title(s) ignored, %d put back", counts['added'], counts['removed'])
+    return jsonify({'status': 'success', 'ignored': entries, **counts})
+
+
+def _prune_live(cfg, ctx):
+    """The client and Plex as they are now, or `_PruneStop` when either doesn't say."""
+    import prune
+    import watch
+    try:
+        rows, report = sources.list_torrents_detailed(cfg)
+    except Exception as e:
+        log.warning("Prune: the client could not be listed (%s)", type(e).__name__)
+        raise _PruneStop('client_unavailable',
+                         f"{_prune_client_name(cfg)} didn't answer, so nothing can be checked.") from e
+    if (report or {}).get('instances_failed'):
+        raise _PruneStop('client_unavailable',
+                         "A torrent client instance didn't answer, so a torrent using these files could be missed.")
+    for r in rows:
+        r['reg'] = _reg(r)
+    try:
+        use = watch.in_use(cfg, ctx['facts_at'])
+    except watch.WatchError as e:
+        raise _PruneStop('plex_unavailable', f"{e}, so auditorr can't tell who's watching.") from e
+    return {'rows': rows, 'index': prune.RootIndex(rows), 'use': use}
+
+
+def _prune_check(cfg, ctx, t, live, last_seeders, reads=None):
+    """One title, read live: ready to go, or refused and why. Changes nothing (P20).
+
+    `t` is `{key, title, sub, units, _group}`. What's private to the server goes
+    under `_` names: `_bind` is what the user is agreeing to (the arr's file
+    ids and the torrents), which the execute's own read has to match; `_units`
+    and `_members` are what it acts on. Cheapest first, and the arr before the
+    client, whose file lists are a call per torrent.
+    """
+    import arr_prune
+    import prune
+    client = _prune_client_name(cfg)
+    out = {k: t[k] for k in ('key', 'title', 'sub', 'units')}
+
+    def refuse(code, message):
+        return {**out, 'status': 'refused', 'code': code, 'message': message}
+    if prune.ignored_by(db_get_meta(prune.IGNORED_KEY), t['units']):
+        return refuse('ignored', "You've ignored it.")
+    idx, regs, _extra = ctx['groups'][t['_group']]
+    facts = [ctx['facts'][i] for i in idx]
+    if any(f['kept'] for f in facts):
+        return refuse('kept', 'It has your keep label or tag.')
+    if not all(f['in_plex'] for f in facts):
+        return refuse('unknown', "Plex couldn't place it, so nobody's plays can be read for it.")
+    keys = {tuple(k) for i in idx for k in ctx['keys'][i]}
+    if keys & live['use']['playing']:
+        return refuse('playing', 'Someone is playing it right now.')
+    if keys & live['use']['watched']:
+        return refuse('watched', "It's been watched since the list was built.")
+
+    # The arr: what it holds now, which has to be what the scan saw.
+    units, library, names = [], [], set()
+    reads = {} if reads is None else reads
+    bins = ctx['bins']
+    for i in idx:
+        conn_id, service, arr_id, season, bytes_, files = ctx['units'][i][:6]
+        try:
+            conn = arr_prune.connection(cfg, service, conn_id)
+            got = arr_prune.read_unit(cfg, conn, arr_id, season, cache=reads)
+        except arr_prune.ArrError as e:
+            return refuse('arr', str(e))
+        names.add(conn['name'])
+        if not got['files']:
+            return refuse('no_files', f"{conn['name']} holds no files for it now. "
+                                      'The next scan takes it off the list.')
+        stats = _trump_stat_paths({}, [x['path'] for x in got['files']])
+        if any(st is None or not st.st_ino for st in stats.values()):
+            return refuse('unchecked', "A library file couldn't be read, so auditorr can't tell "
+                                       'what deleting it does.')
+        inodes = {(st.st_dev, st.st_ino): st.st_size for st in stats.values()}
+        if len(inodes) != files or sum(inodes.values()) != bytes_:
+            return refuse('files_changed', 'Its library files have changed since the last scan. '
+                                           'Run a scan, then check it again.')
+        queued = queue_records_for_item(cfg, service, conn_id, arr_id,
+                                        episode_ids=[e['id'] for e in got['episodes']] or None,
+                                        season_number=season)
+        if queued is None:
+            return refuse('arr', f"{conn['name']}'s download queue couldn't be read.")
+        if queued:
+            return refuse('queued', f"{conn['name']} has a download for it in its queue.")
+        units.append({'unit': [conn_id, service, arr_id, season], 'conn': conn, 'read': got})
+        if conn_id not in bins:
+            bins[conn_id] = {'name': conn['name'],
+                             **(arr_prune.recycle_bin(conn) or {'on': None, 'days': 0})}
+        library += [(_norm_abs(p), st, bins[conn_id]['on']) for p, st in stats.items()]
+
+    # The client: every torrent on these files, and nobody else's.
+    tracker_of = dict(regs)
+    remote, local = cfg.get('REMOTE_PATH', ''), cfg.get('LOCAL_PATH', '')
+    lib_paths = {p for p, _st, _bin in library}
+    as_client = [sources.remap_path(p, local, remote) for p in lib_paths]
+
+    def near(rows, members):
+        return (prune.near_torrents(rows, live['index'], members, as_client, ctx['new_since']),
+                {'bounded': False})
+    own = _removal_ownership(cfg, live['rows'], list(tracker_of), near=near, bound=_PRUNE_LISTING_BOUND)
+    members = {_reg(g): g for group in own['groups'].values() for g in group}
+    joined = any(k not in tracker_of for k in members)
+    in_library = any(key not in members
+                     and any(_norm_abs(sources.remap_path(p, remote, local)) in lib_paths
+                             for p in listing or ())
+                     for key, listing in own['paths'].items())
+    if joined or in_library:
+        return refuse('grew', 'A torrent added since the last scan uses its files. '
+                              'Run a scan, then check it again.')
+    going = set(members)
+    if own['unknown'] or own['bounded'] or any(
+            _removal_file_decision(own, k, going)[0] != 'delete' for k in going):
+        return refuse('unchecked', f"{client} didn't give every file list, so another torrent "
+                                   'could be using its files.')
+    rows = [own['by_reg'][k] for k in sorted(going)]
+    if any('moving' in str(r.get('state') or '').lower() for r in rows):
+        return refuse('incomplete', 'One of its torrents is being moved.')
+    if any(sources.torrent_complete(r.get('progress'), r.get('completion_on')) is not True for r in rows):
+        return refuse('incomplete', "One of its torrents isn't complete: it's downloading, or being checked.")
+    owed = prune.seed_time_owed(rows, tracker_of, cfg.get('PRUNE_TRACKER_RULES') or {})
+    if owed:
+        tracker, seeded, need = owed
+        return refuse('hnr', f"Seeded {seeded} of the {need} days {tracker} asks for."
+                      if seeded is not None else
+                      f"{client} didn't say how long it's seeded, and {tracker} asks for {need} days.")
+    few = next((r for r in rows if isinstance(r.get('num_complete'), int)
+                and 0 < r['num_complete'] <= last_seeders), None)
+    if few:
+        n = few['num_complete']
+        return refuse('seeders', f"{n} seeder{'s' if n != 1 else ''} on "
+                                 f"{tracker_of.get(_reg(few)) or 'its tracker'}, counting you.")
+
+    paths = {p for k in going for p in own['paths'][k]}
+    torrents = [(_norm_abs(sources.remap_path(p, remote, local)), st)
+                for p, st in _trump_stat_paths(cfg, paths).items()]
+    space = prune.delete_space(library, torrents)
+    if not space['now'] and not space['later']:
+        return refuse('frees_nothing', 'Another link outside this title holds every file, '
+                                       'so deleting it would free nothing.')
+    return {
+        **out, 'status': 'ready', 'code': None, 'message': None,
+        'files': len(library), 'torrents': len(rows), 'arrs': sorted(names),
+        'trackers': sorted({tracker_of[k] for k in going if tracker_of[k]}),
+        'now': space['now'], 'later': space['later'], 'held': space['held'], 'extra': space['extra'],
+        '_bind': (sorted((u['unit'][0], f['id']) for u in units for f in u['read']['files']),
+                  sorted(going)),
+        '_units': units, '_members': rows, '_files': space['files'],
+    }
+
+
+def _prune_plan_run(op, cfg):
+    note_workflow_request_start()
+    try:
+        live = _prune_live(cfg, op['_ctx'])
+        reads = {}
+        for t in op['_titles']:
+            if op['stopping']:
+                op.update(state='error', code='stopped', message='The check was stopped.')
+                return
+            op['titles'].append(_prune_check(cfg, op['_ctx'], t, live, op['_last_seeders'], reads))
+            op['done'] += 1
+        op['bins'] = list(op['_ctx']['bins'].values())
+        op['state'] = 'done'
+        log.info("Prune: checked %d title(s), %d ready to delete", len(op['titles']),
+                 sum(1 for t in op['titles'] if t['status'] == 'ready'))
+    except _PruneStop as e:
+        op.update(state='error', code=e.code, message=str(e))
+    except Exception as e:
+        log.exception("Prune: the check stopped")
+        op.update(state='error', code='failed', message=f'The check stopped ({type(e).__name__}).')
+    finally:
+        op['finished_at'] = time.time()
+        note_workflow_request_end()
+
+
+def _prune_stale():
+    return jsonify({'status': 'error', 'code': 'stale',
+                    'message': "The list has changed since you opened it, so it's being read again. "
+                               'Nothing was deleted.'}), 409
+
+
+@app.route('/api/workflows/prune/plan', methods=['POST'])
+@require_auth
+def workflows_prune_plan():
+    """Check titles for deletion: an operation to poll. Reads only (P20).
+
+    `{generated_at, last_seeders, titles: [{units, title, sub}]}`. The list the
+    page was built from has to be the one still held here, from the same scan
+    and setup, at most `_PRUNE_FACTS_SECS` old: 409 `stale` otherwise, and the
+    page reads it again. Works with deleting switched off, as a look at what
+    would go."""
+    import prune
+    cfg = db_load_config()
+    data = request.json or {}
+    posted = [t for t in (data.get('titles') or []) if isinstance(t, dict)]
+    if not posted:
+        return jsonify({'status': 'error', 'message': 'No title was picked'}), 400
+    if len(posted) > _PRUNE_TITLES_MAX:
+        return jsonify({'status': 'error', 'code': 'too_many',
+                        'message': f'Pick {_PRUNE_TITLES_MAX} titles or fewer at a time.'}), 400
+    key = _prune_cache_key(cfg)
+    with _prune_lock:
+        job = _prune_job['job']
+        result = (job or {}).get('result') or {}
+        if job is None or job['state'] != 'done' or not job['ctx'] or job['key'] != key \
+                or result.get('generated_at') != data.get('generated_at') \
+                or time.time() - result['generated_at'] > _PRUNE_FACTS_SECS:
+            return _prune_stale()
+        ctx = {**job['ctx'], 'bins': {}}
+    group_of = {tuple(u[:4]): u[10] for u in ctx['units']}
+    titles = []
+    for t in posted:
+        units = prune.clean_units(t.get('units'))
+        gi = group_of.get(tuple(units[0])) if units else None
+        if gi is None or {tuple(u) for u in units} != {tuple(ctx['units'][i][:4])
+                                                      for i in ctx['groups'][gi][0]}:
+            return _prune_stale()
+        if not any(x['_group'] == gi for x in titles):
+            titles.append({'key': json.dumps(units[0]), 'units': units, '_group': gi,
+                           'title': str(t.get('title') or '')[:300], 'sub': str(t.get('sub') or '')[:300]})
+    n = data.get('last_seeders')
+    n = n if isinstance(n, int) and not isinstance(n, bool) and n >= 0 else 0
+    with _prune_ops_lock:
+        busy = _prune_running('execute')
+        if busy:
+            return jsonify({'status': 'error', 'code': 'busy', 'running': busy['id'],
+                            'message': 'Prune is already deleting titles.'}), 409
+        older = _prune_running('plan')
+        if older:
+            older['stopping'] = True
+        op = _prune_new_op('plan', secrets.token_hex(8), len(titles), bins=[],
+                           _ctx=ctx, _titles=titles, _last_seeders=n, _used=False)
+    threading.Thread(target=_prune_plan_run, args=(op, cfg), daemon=True).start()
+    return jsonify({'status': 'success', 'op': _prune_op_view(op)})
+
+
+@app.route('/api/workflows/prune/op/<op_id>/status')
+@require_auth
+def workflows_prune_op_status(op_id):
+    with _prune_ops_lock:
+        op = _prune_ops.get(op_id)
+        if op is None:
+            return jsonify({'status': 'error', 'code': 'not_found',
+                            'message': 'auditorr no longer has this. If it restarted while deleting, '
+                                       'Deleted titles says how far each one got.'}), 404
+        return jsonify({'status': 'success', 'op': _prune_op_view(op)})
+
+
+@app.route('/api/workflows/prune/op/<op_id>/stop', methods=['POST'])
+@require_auth
+def workflows_prune_op_stop(op_id):
+    """Stop after the title in hand: one deleted half way is worse than one more."""
+    with _prune_ops_lock:
+        op = _prune_ops.get(op_id)
+        if op is None:
+            return jsonify({'status': 'error', 'message': 'auditorr no longer has this.'}), 404
+        op['stopping'] = True
+        return jsonify({'status': 'success', 'op': _prune_op_view(op)})
+
+
+@app.route('/api/workflows/prune/execute', methods=['POST'])
+@require_auth
+def workflows_prune_execute():
+    """Delete a checked plan's ready titles: an operation to poll (P19).
+
+    `{plan_id, operation_id}`. Needs `ALLOW_LIBRARY_DELETE`, and
+    `ALLOW_CLIENT_DELETE` where a title has a torrent: a library file deleted
+    while its torrent stays frees nothing. The page mints `operation_id` when
+    the user confirms, and the same id again answers that operation, running or
+    finished, and deletes nothing twice. A plan is used once."""
+    cfg = db_load_config()
+    data = request.json or {}
+    op_id = _clean_token(data.get('operation_id'))
+    if op_id is None:
+        return jsonify({'status': 'error', 'message': 'No operation id'}), 400
+    with _prune_ops_lock:
+        known = _prune_ops.get(op_id)
+        if known is not None:
+            return jsonify({'status': 'success', 'op': _prune_op_view(known), 'replayed': True})
+        busy = _prune_running('execute')
+        if busy:
+            return jsonify({'status': 'error', 'code': 'busy', 'running': busy['id'],
+                            'message': 'Prune is already deleting titles.'}), 409
+        plan = _prune_ops.get(str(data.get('plan_id') or ''))
+        if plan is None or plan['kind'] != 'plan' or plan['state'] != 'done' or plan['_used'] \
+                or time.time() - plan['finished_at'] > _PRUNE_PLAN_SECS:
+            return jsonify({'status': 'error', 'code': 'stale',
+                            'message': 'This check is out of date. Nothing was deleted: '
+                                       'check the titles again.'}), 409
+        ready = [t for t in plan['titles'] if t['status'] == 'ready']
+        if not ready:
+            return jsonify({'status': 'error', 'code': 'none_ready',
+                            'message': 'None of these titles can be deleted.'}), 409
+        if not cfg.get('ALLOW_LIBRARY_DELETE'):
+            return jsonify({'status': 'error', 'code': 'library_delete_off',
+                            'message': 'Deleting library files is off. Turn it on in Settings, '
+                                       'under Media Server (Prune).'}), 403
+        if any(t['torrents'] for t in ready) and not cfg.get('ALLOW_CLIENT_DELETE'):
+            return jsonify({'status': 'error', 'code': 'client_delete_off',
+                            'message': 'Deleting torrents is off. Turn it on in Settings, '
+                                       'under Torrent Source.'}), 403
+        plan['_used'] = True
+        op = _prune_new_op('execute', op_id, len(ready), now=0, later=0, bins=plan['bins'],
+                           _ctx=plan['_ctx'], _last_seeders=plan['_last_seeders'])
+        source = {t['key']: t for t in plan['_titles']}
+        op['titles'] = [{'key': t['key'], 'title': t['title'], 'sub': t['sub'], 'units': t['units'],
+                         'status': 'waiting', 'stage': None, 'message': None,
+                         'files': t['files'], 'torrents': t['torrents'], 'now': 0, 'later': 0,
+                         '_bind': t['_bind'], '_source': source[t['key']], '_deleted': False,
+                         '_record': None}
+                        for t in ready]
+        plan['_ctx'] = plan['_titles'] = None   # a library's plays, no longer wanted here
+    threading.Thread(target=_prune_execute_run, args=(op, cfg), daemon=True).start()
+    return jsonify({'status': 'success', 'op': _prune_op_view(op), 'replayed': False})
+
+
+def _prune_execute_run(op, cfg):
+    note_workflow_request_start()
+    try:
+        for t in op['titles']:
+            if op['stopping']:
+                t.update(status='stopped', message='Stopped before this one. Nothing of it was deleted.')
+                continue
+            t.update(status='running', stage='recheck')
+            try:
+                _prune_delete(cfg, op, t)
+            except _PruneStop as e:
+                # What every title needs stopped answering, so the rest would be
+                # refused the same way.
+                t.update(status='refused', stage=None, message=f'{e} Nothing of it was deleted.')
+                op['stopping'] = True
+            except Exception as e:
+                log.exception("Prune: a title's delete stopped part way")
+                message = f'It stopped part way ({type(e).__name__}). The server log says where.'
+                t.update(status='partial' if t['_deleted'] else 'failed', stage=None, message=message)
+                if t['_record']:
+                    # Kept even where nothing was deleted: it may be unmonitored
+                    # by now, and the record is what brings it back.
+                    t['_record'](status='partial' if t['_deleted'] else 'interrupted', message=message)
+            op['done'] += 1
+            op['now'] += t['now']
+            op['later'] += t['later']
+            log.info("Prune: a title %s: %d library file(s), %d torrent(s), %d bytes freed",
+                     t['status'], t['files'], t['torrents'], t['now'] + t['later'])
+    finally:
+        op['_ctx'] = None
+        op['state'] = 'done'
+        op['finished_at'] = time.time()
+        note_workflow_request_end()
+        if any(t['status'] in ('done', 'partial') for t in op['titles']):
+            nudge_watchdog('titles deleted by Prune')
+
+
+def _prune_record(op, t, fresh):
+    """Write a title's record before anything is deleted, so a restart half way
+    still says what was being done and can bring it back. Returns `(update, drop)`."""
+    import prune
+    rid = secrets.token_hex(6)
+    names = list(dict.fromkeys(str(r['name']) for r in fresh['_members'] if r.get('name')))
+    record = {
+        'id': rid, 'op': op['id'], 'at': datetime.now().isoformat(timespec='seconds'),
+        'deleted_at': None, 'status': 'running', 'message': None, 'regrabbed_at': None,
+        'title': t['title'], 'sub': t['sub'], 'units': t['units'],
+        'files': fresh['files'], 'torrents': fresh['torrents'], 'trackers': fresh['trackers'],
+        'names': names[:10], 'now': 0, 'later': 0,
+        'restore': [{'unit': u['unit'], 'monitored': u['read']['monitored'],
+                     'season_monitored': u['read']['season_monitored'],
+                     'episodes': u['read']['episodes']} for u in fresh['_units']],
+    }
+    db_update_meta(prune.HISTORY_KEY, lambda rows: ([record] + (rows or []))[:prune.HISTORY_MAX])
+
+    def update(**fields):
+        db_update_meta(prune.HISTORY_KEY, lambda rows: [
+            {**r, **fields} if r.get('id') == rid else r for r in rows or []])
+
+    def drop():
+        db_update_meta(prune.HISTORY_KEY, lambda rows: [r for r in rows or [] if r.get('id') != rid])
+    return update, drop
+
+
+def _prune_files_left(cfg, u, patient):
+    """The unit's checked files that are still there: as the arr lists them, or,
+    when it can't say, as the disk has them. `patient` waits while the number
+    falls, since a delete whose answer timed out can still be running."""
+    import arr_prune
+    checked = {f['id']: f['path'] for f in u['read']['files']}
+
+    def look():
+        try:
+            got = arr_prune.read_unit(cfg, u['conn'], u['unit'][2], u['unit'][3])
+            return {f['id'] for f in got['files']} & set(checked)
+        except arr_prune.ArrError:
+            return {i for i, p in checked.items() if os.path.lexists(p)}
+    left = look()
+    for _ in range(30 if patient else 0):
+        if not left:
+            break
+        time.sleep(2)
+        now = look()
+        if len(now) >= len(left):
+            break
+        left = now
+    return left
+
+
+def _prune_delete(cfg, op, t):
+    """One title, start to finish: check, unmonitor, library, check, torrents (P19).
+
+    Every ending sets `status`: `refused` and `failed` deleted nothing,
+    `partial` deleted some, `done` all. The message says what's left and where.
+    """
+    import arr_prune
+    ctx, client = op['_ctx'], _prune_client_name(cfg)
+    fresh = _prune_check(cfg, ctx, t['_source'], _prune_live(cfg, ctx), op['_last_seeders'])
+    if fresh['status'] != 'ready':
+        t.update(status='refused', stage=None, message=f"{fresh['message']} Nothing of it was deleted.")
+        return
+    if fresh['_bind'] != t['_bind']:
+        t.update(status='refused', stage=None,
+                 message='Its files or torrents changed since you checked it. Nothing of it was deleted.')
+        return
+    update, drop = _prune_record(op, t, fresh)
+    t['_record'] = update
+
+    def undo(units):
+        """Put monitoring back on units that kept every file. Says so if it can't."""
+        missed = []
+        for u in units:
+            try:
+                arr_prune.monitor(u['conn'], u['unit'][2], u['unit'][3], u['read'], with_files=False)
+            except arr_prune.ArrError:
+                missed.append(u['conn']['name'])
+        return f' {missed[0]} may still have it unmonitored: check it there.' if missed else ''
+
+    t['stage'] = 'unmonitor'
+    units = fresh['_units']
+    for i, u in enumerate(units):
+        try:
+            arr_prune.unmonitor(u['conn'], u['unit'][2], u['unit'][3])
+        except arr_prune.ArrError as e:
+            note = undo(units[:i + 1])
+            drop()
+            t.update(status='failed', stage=None, message=f'{e} Nothing of it was deleted.{note}')
+            return
+
+    t['stage'] = 'library'
+    error, whole = None, []
+    for i, u in enumerate(units):
+        failed, of = None, len(u['read']['files'])
+        try:
+            arr_prune.delete_files(u['conn'], [f['id'] for f in u['read']['files']])
+        except arr_prune.ArrError as e:
+            failed = str(e)
+        left = len(_prune_files_left(cfg, u, patient=bool(failed)))
+        if left < of:
+            t['_deleted'] = True
+            update(deleted_at=datetime.now().isoformat(timespec='seconds'))
+        if left:
+            error = failed or f"{u['conn']['name']} still holds {left} of its {of} library files."
+            whole = units[i + (left < of):]
+            break
+    if error:
+        note = undo(whole)
+        if not t['_deleted']:
+            drop()
+            t.update(status='failed', stage=None, message=f'{error} Nothing of it was deleted.{note}')
+            return
+        _prune_measure(t, fresh)
+        message = f'{error} The rest are deleted, and its torrents were left alone.{note}'
+        t.update(status='partial', stage=None, message=message)
+        update(status='partial', message=message, now=t['now'], later=t['later'])
+        return
+
+    t['stage'] = 'torrents'
+    trouble = _prune_remove_torrents(cfg, ctx, fresh)
+    _prune_measure(t, fresh)
+    if trouble:
+        message = (f'Its library files are deleted, but {trouble} Check {client}: '
+                   'Triage lists any still there after the next scan.')
+        t.update(status='partial', stage=None, message=message)
+        update(status='partial', message=message, now=t['now'], later=t['later'])
+        return
+    short = fresh['now'] + fresh['later'] - t['now'] - t['later']
+    message = 'Some of its files are still on disk, so it freed less than expected.' if short > 0 else None
+    t.update(status='done', stage=None, message=message)
+    update(status='done', message=message, now=t['now'], later=t['later'])
+
+
+def _prune_remove_torrents(cfg, ctx, fresh):
+    """Remove a title's torrents with their files, or say why not.
+
+    Checked again first (S01): the arr's delete can take minutes, and a torrent
+    added onto these files since would lose them."""
+    import prune
+    if not fresh['_members']:
+        return None
+    client = _prune_client_name(cfg)
+    try:
+        rows, report = sources.list_torrents_detailed(cfg)
+    except Exception as e:
+        log.warning("Prune: the client could not be listed before a removal (%s)", type(e).__name__)
+        return f"{client} didn't answer when it was asked again, so its torrents weren't removed."
+    if (report or {}).get('instances_failed'):
+        return ("a torrent client instance didn't answer when it was asked again, "
+                "so its torrents weren't removed.")
+    for r in rows:
+        r['reg'] = _reg(r)
+    index = prune.RootIndex(rows)
+    regs = [_reg(m) for m in fresh['_members']]
+    listed = {r['reg'] for r in rows}
+    live = [k for k in regs if k in listed]
+    if not live:
+        return None
+
+    def near(rs, members):
+        return prune.near_torrents(rs, index, members, (), ctx['new_since']), {'bounded': False}
+    own = _removal_ownership(cfg, rows, live, near=near, bound=_PRUNE_LISTING_BOUND)
+    going = {_reg(g) for group in own['groups'].values() for g in group}
+    if going - set(regs):
+        return "another torrent started using its files meanwhile, so its torrents weren't removed."
+    if any(_removal_file_decision(own, k, going)[0] != 'delete' for k in live):
+        return (f"{client} didn't give every file list when it was asked again, "
+                "so its torrents weren't removed.")
+    try:
+        sources.remove_torrents(cfg, [{'hash': own['by_reg'][k]['hash'],
+                                       'instance_id': own['by_reg'][k].get('instance_id')} for k in live],
+                                delete_files=True)
+    except sources.SourceConnectionError as e:
+        log.warning("Prune: the client refused a removal (%s)", type(e).__name__)
+    left = [o for o in _removal_outcomes(cfg, live, rows).values() if o in ('still_listed', 'unknown')]
+    if left:
+        return f"{len(left)} of its {len(live)} torrents couldn't be confirmed gone."
+    return None
+
+
+def _prune_measure(t, fresh):
+    """What the delete freed, read off the disk: a client can take a moment to
+    delete after it answers, so a path still there is looked at a few times."""
+    import prune
+    for attempt in range(6):
+        t['now'], t['later'] = prune.space_freed(fresh['_files'], os.path.lexists)
+        if attempt == 5 or t['now'] + t['later'] >= fresh['now'] + fresh['later']:
+            return
+        time.sleep(1)
+
+
+@app.route('/api/workflows/prune/regrab', methods=['POST'])
+@require_auth
+def workflows_prune_regrab():
+    """Bring a deleted title back: monitor it again and have its arr search (P19).
+
+    `{id}`, a record's. The arr picks the release, by its own profile, as for
+    any title. Needs no delete permission: it downloads."""
+    import arr_prune
+    import prune
+    cfg = db_load_config()
+    rid = str((request.json or {}).get('id') or '')
+    record = next((r for r in db_get_meta(prune.HISTORY_KEY) or [] if r.get('id') == rid), None)
+    if record is None:
+        return jsonify({'status': 'error', 'message': "auditorr no longer has this title's record."}), 404
+    asked, problems = [], []
+    for before in record.get('restore') or []:
+        conn_id, service, arr_id, season = before['unit']
+        try:
+            conn = arr_prune.connection(cfg, service, conn_id)
+            now = arr_prune.read_unit(cfg, conn, arr_id, season)
+            if service == 'sonarr' and not now['monitored']:
+                problems.append(f"{conn['name']} doesn't monitor the series, and its search skips one "
+                                "it doesn't. Monitor the series there, then try again.")
+                continue
+            arr_prune.monitor(conn, arr_id, season, before)
+            arr_prune.search(conn, arr_id, season)
+            asked.append(conn['name'])
+        except arr_prune.ArrError as e:
+            problems.append(str(e))
+    problems = list(dict.fromkeys(problems))
+    log.info("Prune: re-grab asked for %d unit(s), %d problem(s)", len(asked), len(problems))
+    if not asked:
+        return jsonify({'status': 'error', 'message': ' '.join(problems) or 'Nothing to bring back.'}), 502
+    at = datetime.now().isoformat(timespec='seconds')
+    db_update_meta(prune.HISTORY_KEY, lambda rows: [
+        {**r, 'regrabbed_at': at} if r.get('id') == rid else r for r in rows or []])
+    return jsonify({'status': 'success', 'searching': sorted(set(asked)), 'problems': problems,
+                    'pruned': _prune_page_state(cfg)['pruned']})
 
 
 def _media_server_cfg(data):

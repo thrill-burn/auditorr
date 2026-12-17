@@ -712,7 +712,7 @@ export function Checkbox({ checked, indeterminate, onChange }) {
 }
 
 // ── Pick one ──────────────────────────────────────────────────────────────────
-// Choosing one release (or torrent) from a list: Trumped's steps 3 and 4,
+// Choosing one release (or torrent) from a list: Trumped's steps 2 and 3,
 // Backfill's releases and the season-pack dialog's. A radio circle, filled in
 // the page's own colour when picked, and the picked row marked by a tint and an
 // edge down its left side, inside a bordered list that scrolls on its own
@@ -755,7 +755,7 @@ export function PickRow({ on, onPick, color = 'var(--accent)', disabled = false,
 
 // The list's frame: a bordered box whose rows scroll inside it, only past the
 // window's height less room for what heads the list, so the heading and the
-// whole list fit on one screen. Backfill's releases and Trumped's steps 3 and 4
+// whole list fit on one screen. Backfill's releases and Trumped's steps 2 and 3
 // take this; capped at 420px Backfill showed six or seven of 25 releases and
 // read as the whole answer. A list inside a dialog that scrolls passes 'none'.
 export const PICK_LIST_MAX = 'max(320px, calc(100vh - 120px))'

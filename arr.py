@@ -1113,7 +1113,7 @@ def _title_core_tokens(norm, group=''):
     **A bracketed metadata block ends the title** (TR26). `Lantern (1962)
     (2160p UHD BluRay x265 DV HDR DDP 5.1 English - Wisp GRP)` kept
     `english`, `wisp` and `grp`, so the PM's scene-style name shared 1 of 4
-    words, under the gate, and step 3 found no torrent. What follows the block
+    words, under the gate, and step 2 found no torrent. What follows the block
     is metadata too (`…- JBENT)[TAoE]`'s group, a checksum, `[REPACK]`). The
     cut is at the first such block with a title before it, so a leading
     `[1080p]` is skipped, and a name with none keeps the whole-name reading.
@@ -1333,12 +1333,12 @@ def rank_release_matches(items, query, name_key='name', limit=8, min_score=0.0):
 
 
 def rank_trumped_candidates(rows, title, indexer='', new_title=''):
-    """(auto, candidates) — Trumped step 3's picker for one trumped title:
+    """(auto, candidates) — Trumped step 2's picker for one trumped title:
     every client torrent that clears the title gate, **the PM's tracker first**
     (TR20).
 
     The trumped registration is the one on the tracker that sent the PM, so its
-    torrents lead whatever another tracker's scored — the rule step 4 follows
+    torrents lead whatever another tracker's scored — the rule step 3 follows
     (TR19). Within it, then within the rest: the pre-selected torrent, the
     exact name, then by score, then fewer disagreeing fields, then the client's
     order. Nothing that clears the gate is cut. This was the eight
@@ -1428,7 +1428,7 @@ def rank_trumped_candidates(rows, title, indexer='', new_title=''):
 
 
 def rank_trump_replacements(releases, new_title, indexer='', old_titles=()):
-    """(release, candidates) — Trumped step 4: **every** release the arr
+    """(release, candidates) — Trumped step 3: **every** release the arr
     returned, in the order the page shows them.
 
     **The tracker that sent the PM comes first, whole.** Its copy of the

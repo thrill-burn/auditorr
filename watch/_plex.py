@@ -173,8 +173,29 @@ def _rating_key(text):
     return text.rsplit('/', 1)[-1] if text else ''
 
 
-def history(cfg, progress=None, session=None):
-    """Every completed view Plex recorded, as plays (see `watch.Play`).
+def now_playing(cfg, session=None):
+    """Everything being played right now, by anyone, as `[{kind, key, show, season}]`.
+
+    `season` is None for an episode whose session doesn't say, which the caller
+    reads as the whole show."""
+    mc = _get(cfg, '/status/sessions', session=session)
+    out = []
+    for m in mc.get('Metadata') or []:
+        kind = m.get('type')
+        if kind not in ('movie', 'episode'):
+            continue
+        out.append({
+            'kind':   kind,
+            'key':    _rating_key(m.get('ratingKey') or m.get('key')),
+            'show':   _rating_key(m.get('grandparentRatingKey') or m.get('grandparentKey')),
+            'season': m.get('parentIndex'),
+        })
+    return out
+
+
+def history(cfg, progress=None, session=None, since=None):
+    """Every completed view Plex recorded, as plays (see `watch.Play`), or only
+    those from `since` (epoch seconds) on.
 
     Plex's history lists finished views only, so each is 100%; the page says
     *Abandoned* and *In progress* need Tautulli. It's read beside Tautulli's
@@ -183,13 +204,17 @@ def history(cfg, progress=None, session=None):
     again since should still join under its new key.
     """
     out = []
+    params = {'sort': 'viewedAt:desc'}
+    if since is not None:
+        # Plex's filter spelling: `viewedAt>=n`, its `>` part of the name.
+        params['viewedAt>'] = int(since)
     for h in _paged(cfg, '/status/sessions/history/all', 'Metadata',
-                    params={'sort': 'viewedAt:desc'}, progress=progress, session=session):
+                    params=params, progress=progress, session=session):
         kind = h.get('type')
         if kind not in ('movie', 'episode'):
             continue
         at = h.get('viewedAt')
-        if not isinstance(at, (int, float)):
+        if not isinstance(at, (int, float)) or (since is not None and at < since):
             continue
         out.append({
             'kind':    kind,

@@ -156,6 +156,14 @@ export const api = {
   dedupeReport:   ()         => req('/workflows/dedupe'),
   // Prune (PRUNE): a job builds the answer; poll until `state` isn't 'running'.
   pruneReport:    (retry)    => req('/workflows/prune' + (retry ? '?retry=1' : '')),
+  // What's ignored, the check before a delete, the delete (both are operations to
+  // poll), and bringing a deleted title back (PRUNE P18–P20).
+  pruneIgnore:    (body)     => req('/workflows/prune/ignore', { method: 'POST', body: JSON.stringify(body) }),
+  prunePlan:      (body)     => req('/workflows/prune/plan', { method: 'POST', body: JSON.stringify(body) }),
+  pruneExecute:   (body)     => req('/workflows/prune/execute', { method: 'POST', body: JSON.stringify(body) }),
+  pruneOp:        (id)       => req(`/workflows/prune/op/${encodeURIComponent(id)}/status`),
+  pruneOpStop:    (id)       => req(`/workflows/prune/op/${encodeURIComponent(id)}/stop`, { method: 'POST' }),
+  pruneRegrab:    (id)       => req('/workflows/prune/regrab', { method: 'POST', body: JSON.stringify({ id }) }),
   pruneTest:      (body)     => req('/workflows/prune/test', { method: 'POST', body: JSON.stringify(body) }),
   pruneAccounts:  (body)     => req('/workflows/prune/accounts', { method: 'POST', body: JSON.stringify(body) }),
   excludePatterns: (patterns) => req('/workflows/exclude', { method: 'POST', body: JSON.stringify({ patterns }) }),

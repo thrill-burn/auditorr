@@ -608,6 +608,7 @@ def _sanitized_config(cfg):
         'prune_watch_users_picked': (len(cfg['PRUNE_WATCH_USERS'])
                                      if isinstance(cfg.get('PRUNE_WATCH_USERS'), list) else None),
         'prune_tracker_rules':  len(cfg.get('PRUNE_TRACKER_RULES') or {}),
+        'allow_library_delete': bool(cfg.get('ALLOW_LIBRARY_DELETE')),
     }
 
 

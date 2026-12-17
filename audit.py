@@ -4331,6 +4331,9 @@ def run_audit_process(trigger=None, persist_source_errors=True):
                 db_set_meta('last_source_report', source_report, conn=pub)
                 db_set_meta('audit_generation', {
                     'id': ran_at, 'trigger': trigger,
+                    # When it began: what it can't have seen came after this
+                    # (Prune hides a title deleted since, PRUNE P19).
+                    'started': datetime.fromtimestamp(scan_start).isoformat(),
                     'media': len(media_files_data), 'torrents': len(torrent_files_data)},
                     conn=pub)
                 if not source_report.get('partial'):

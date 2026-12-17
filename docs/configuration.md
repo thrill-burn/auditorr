@@ -71,7 +71,9 @@ your client; the Triage delete button isn't shown at all.
 
 When allowed, Triage and Trumped may call the client's delete endpoint on
 torrents you have explicitly selected, behind a confirmation dialog that lists
-every hash, tracker, and file path involved. See
+every hash, tracker, and file path involved. [Prune](workflows.md#deleting-a-title)
+needs it too, to remove a title's torrents; its dialog lists titles, each with
+its torrent count and trackers. See
 [Workflows](workflows.md#deleting-torrents-safely) for how file deletion
 interacts with cross-seeding.
 
@@ -217,6 +219,18 @@ this card and nowhere else, and never go into the debug report.
 protected (*Seed time owed*). Set it to your tracker's hit-and-run rule. Which
 trackers' upload counts toward a title earning its keep is picked on the Prune
 page itself, since it changes from day to day.
+
+### Library deletion (`ALLOW_LIBRARY_DELETE`)
+
+Default **Disallowed**. While disallowed, Prune can list titles and check what
+deleting them would free, but deletes nothing.
+
+When allowed, Prune may have Sonarr and Radarr unmonitor the titles you select and
+confirm, and delete their library files. auditorr still doesn't write to your
+media folder itself, so its mount can stay read-only. A title's torrents also need
+[Workflow torrent deletion](#workflow-torrent-deletion-allow_client_delete). See
+[Deleting a title](workflows.md#deleting-a-title) for what's checked first and
+what happens in which order.
 
 Save with the page's Save button, like every other setting.
 

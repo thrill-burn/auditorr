@@ -459,6 +459,22 @@ function MediaServerSection({ conf, set, update, trackers, formGrid }) {
         )}
       </div>
 
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: 18, borderTop: '1px solid var(--border)', paddingTop: 14 }}>
+        <div>
+          <div style={{ ...label, marginBottom: 3 }}>Library deletion</div>
+          <div style={caption}>
+            Allow Prune to delete library files through Sonarr and Radarr, for the titles you pick and confirm. A title's
+            torrents also need Workflow torrent deletion, under Torrent Source.
+          </div>
+        </div>
+        <div style={{ flexShrink: 0, marginLeft: 24 }}>
+          <Segmented size="lg" label="Library deletion"
+            options={[{ value: false, label: 'Disallowed' }, { value: true, label: 'Allowed' }]}
+            value={!!conf.ALLOW_LIBRARY_DELETE}
+            onChange={v => update('ALLOW_LIBRARY_DELETE', v)} />
+        </div>
+      </div>
+
       <div style={{ marginTop: 18, borderTop: '1px solid var(--border)', paddingTop: 14, display: 'flex', flexDirection: 'column', gap: 10 }}>
         <span style={label}>Seed-time minimums</span>
         <span style={caption}>

@@ -96,6 +96,9 @@ DEFAULT_CONFIG = {
     'PRUNE_TRACKER_RULES': {},
     'PRUNE_KEEP_LABEL':   'keep',  # A Plex label that keeps a title off the list
     'PRUNE_KEEP_TAG':     'keep',  # A Sonarr/Radarr tag that does the same
+    # Lets Prune have Sonarr and Radarr delete library files (PRUNE P19). Off, it
+    # only lists. The torrents' half is ALLOW_CLIENT_DELETE, as everywhere.
+    'ALLOW_LIBRARY_DELETE': False,
 }
 
 # Ordered to match the four dashboard cards (and the config donut's segments).

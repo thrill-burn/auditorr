@@ -334,6 +334,52 @@ def test_plex_history_is_completed_views_with_the_show_and_season():
          'at': 1690000000, 'pct': 100, 'user': '4', 'src': 'plex'}]
 
 
+def _plex_now(sessions, history, calls):
+    """Plex's two live answers a delete asks for (P20): what's playing, and the
+    views since a moment, filtered by its own `viewedAt>` spelling."""
+    def answer(url, params, headers):
+        calls.append((url[len('http://plex:32400'):], params))
+        if url.endswith('/status/sessions'):
+            return _Resp({'MediaContainer': {'size': len(sessions), 'Metadata': sessions}} if sessions
+                         else {'MediaContainer': {'size': 0}})
+        rows = [h for h in history if h['viewedAt'] >= params.get('viewedAt>', 0)]
+        return _Resp({'MediaContainer': {'totalSize': len(rows), 'Metadata': rows}})
+    return _Session(answer)
+
+
+def test_what_is_in_use_is_everyone_s_sessions_and_the_views_since_the_list():
+    calls = []
+    s = _plex_now(
+        [{'type': 'movie', 'ratingKey': '100', 'User': {'id': '9'}},
+         {'type': 'episode', 'ratingKey': '9', 'grandparentRatingKey': '200', 'parentIndex': 2},
+         {'type': 'episode', 'ratingKey': '8', 'grandparentKey': '/library/metadata/201'},
+         {'type': 'track', 'ratingKey': '7'}],
+        [{'type': 'episode', 'ratingKey': '5', 'grandparentKey': '/library/metadata/300',
+          'parentIndex': 1, 'index': 1, 'viewedAt': 2000, 'accountID': 4},
+         {'type': 'movie', 'key': '/library/metadata/101', 'viewedAt': 999, 'accountID': 1}], calls)
+    with patch.object(_plex.requests, 'get', s.get):
+        use = watch.in_use(TCFG, 1000.7)
+    assert use['playing'] == {('m', '100'), ('s', '200', 2), ('s', '201', None)}
+    assert use['watched'] == {('s', '300', 1)}
+    # Plex alone, though Tautulli is set: every play is one of its sessions.
+    assert [c[0] for c in calls] == ['/status/sessions', '/status/sessions/history/all']
+    assert calls[1][1]['viewedAt>'] == 1000
+
+
+def test_a_plex_that_ignores_the_filter_still_answers_only_the_views_since():
+    rows = [{'type': 'movie', 'ratingKey': '1', 'viewedAt': 2000}, {'type': 'movie', 'ratingKey': '2', 'viewedAt': 10}]
+    s = _Session(lambda *a: _Resp({'MediaContainer': {'totalSize': 2, 'Metadata': rows}}))
+    assert [p['key'] for p in _plex.history(CFG, session=s, since=1000)] == ['1']
+
+
+def test_nothing_is_in_use_only_when_plex_says_so():
+    with patch.object(_plex.requests, 'get', _plex_now([], [], []).get):
+        assert watch.in_use(CFG, 0) == {'playing': set(), 'watched': set()}
+    down = _Session(lambda *a: _Resp({}, status=500))
+    with patch.object(_plex.requests, 'get', down.get), pytest.raises(watch.WatchError):
+        watch.in_use(CFG, 0)
+
+
 TCFG = dict(CFG, TAUTULLI_URL='http://tautulli:8181', TAUTULLI_API_KEY='k')
 
 
@@ -544,6 +590,10 @@ def _client_get(path):
         return app.app.test_client().get(path)
 
 
+def _meta(gen):
+    return lambda key, default=None: {'id': gen} if key == 'audit_generation' else default
+
+
 def _wait(path='/api/workflows/prune'):
     for _ in range(200):
         body = _client_get(path).get_json()
@@ -556,12 +606,12 @@ def _wait(path='/api/workflows/prune'):
 def test_the_job_builds_once_and_serves_its_answer(_no_job):
     calls = []
 
-    def build(cfg, phase):
+    def build(cfg, phase, ctx):
         calls.append(1)
         phase('plex', 3, 10)
         return {'status': 'success', 'enabled': True, 'units': []}
     with patch('app.db_load_config', return_value=dict(CFG)), \
-            patch('app.db_get_meta', return_value={'id': 'gen1'}), \
+            patch('app.db_get_meta', side_effect=_meta('gen1')), \
             patch('app._prune_build', side_effect=build):
         first = _client_get('/api/workflows/prune').get_json()
         assert first['state'] == 'running'
@@ -572,14 +622,15 @@ def test_the_job_builds_once_and_serves_its_answer(_no_job):
 
 
 def test_a_new_scan_builds_it_again(_no_job):
-    gens = iter([{'id': 'gen1'}] * 3 + [{'id': 'gen2'}] * 10)
     built = []
     with patch('app.db_load_config', return_value=dict(CFG)), \
-            patch('app.db_get_meta', side_effect=lambda k: next(gens)), \
-            patch('app._prune_build', side_effect=lambda c, p: built.append(1) or {'units': []}):
-        _wait()
-        _client_get('/api/workflows/prune')
-        _wait()
+            patch('app._prune_build', side_effect=lambda c, p, ctx: built.append(1) or {'units': []}):
+        with patch('app.db_get_meta', side_effect=_meta('gen1')):
+            _wait()
+            _wait()
+        assert len(built) == 1
+        with patch('app.db_get_meta', side_effect=_meta('gen2')):
+            _wait()
     assert len(built) == 2
 
 

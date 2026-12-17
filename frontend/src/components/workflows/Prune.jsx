@@ -4,22 +4,26 @@ import { formatBytes } from '../../utils'
 import {
   WorkflowPage, WorkflowHeader, EmptyState, WorkflowError, WorkflowWarning, Segmented, Button,
   StatBox, Dot, ITEM_TITLE, SectionHeading, Disclosure, Spinner, SpinKeyframes, useAuditComplete, tint,
+  Checkbox, ActionBar,
 } from './shared'
-import { RangeFilter } from './ListFilters'
+import { RangeFilter, usePruneSelection } from './ListFilters'
+import { DeleteDialog, IgnoredList, PrunedList, usePruneOp } from './PruneDelete'
+import { useToast } from '../Toast'
 import {
   readPrefs, writePrefs, withPreset, withWeight, buildGroups, rankCandidates, sectionsOf, inUse,
   readFilter, writeFilter, filterGroups, isFiltered, onWatch, withoutFilters, pickedTrackers,
   uploadSince, uploadEstimatedBefore, withClassLevel, classesAtDefaults, withClassDefaults, classTally,
   levelOf, pileOf, seasonLabel, libraryStats, badges, typicalText, summaryText,
+  ignoreEntries, ignoredRows, selectionOf,
   PRESETS, WEIGHT_KEYS, WINDOWS, IDLE_MONTHS, THRESHOLDS, CLASSES, CLASS_KEYS, GATES, SIZE_FIELD, agoText, dayText,
 } from './pruneRules'
 
 // ── Prune (PRUNE, prompts/active/PRUNE.md) ───────────────────────────────────
 //
-// Library titles that are safest to delete. Phase 2 is this page, read only:
-// the user checks the ranking against what they know before anything can
-// delete (phase 3). The server sends facts; `pruneRules.js` classifies and
-// ranks, so a weight moved re-ranks at once.
+// Library titles that are safest to delete, and the ways off the list: delete
+// them (`PruneDelete.jsx`), or ignore them. The server sends facts;
+// `pruneRules.js` classifies and ranks, so a weight moved re-ranks at once.
+// Nothing is ever selected for the user, and only a candidate can be deleted.
 //
 // Opening the page starts a job on the server (Plex, the history source, the
 // arrs and the client, read live), and the page polls it. A scan's
@@ -203,7 +207,7 @@ function readouts(g, today, prefs, picked) {
 }
 
 // Three lines: the title, what stands out about it, and that in a sentence.
-function GroupRow({ g, rank, today, prefs, picked, lib, last }) {
+function GroupRow({ g, rank, today, prefs, picked, lib, last, checked, onToggle }) {
   const candidate = g.pile === 'candidate'
   const shownUnit = g.units.find(u => u.c.cls === g.cls) || g.units[0]
   const label = g.gate ? GATES[g.gate] : CLASSES[g.cls]?.label || g.cls
@@ -223,11 +227,12 @@ function GroupRow({ g, rank, today, prefs, picked, lib, last }) {
   if (g.outside.length && g.onPicked) notes.push(`Also on ${g.outside.join(', ')}, which the upload above leaves out.`)
   if (g.units.length > 1 && g.others.length === 0 && g.sub) notes.push('One torrent holds these seasons, so they go together.')
   if (g.others.length) notes.push(`One torrent holds these titles, so they go together: ${[g.title, ...g.others].join(', ')}.`)
-  const indent = { paddingLeft: rank != null ? 36 : 0 }
+  const indent = { paddingLeft: rank != null ? 61 : 25 }
 
   return (
-    <div data-prune-row style={{ padding: '11px 14px', borderBottom: last ? 'none' : '1px solid var(--border)', display: 'flex', flexDirection: 'column', gap: candidate ? 6 : 4 }}>
+    <div data-prune-row onClick={onToggle} style={{ padding: '11px 14px', borderBottom: last ? 'none' : '1px solid var(--border)', cursor: 'pointer', background: checked ? tint(ACCENT, 4) : undefined, display: 'flex', flexDirection: 'column', gap: candidate ? 6 : 4 }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+        <Checkbox checked={checked} onChange={onToggle} />
         {rank != null && (
           <span style={{ ...READOUT, minWidth: 26, textAlign: 'right' }} title={scoreTitle(g, prefs)}>{rank}</span>
         )}
@@ -259,21 +264,24 @@ function GroupRow({ g, rank, today, prefs, picked, lib, last }) {
   )
 }
 
-function Pile({ title, color, meta, desc, groups, ranked, today, prefs, picked, lib }) {
-  const [all, setAll] = useState(false)
+// `shown` is the rows on screen, which is all the heading's checkbox selects.
+function Pile({ title, color, meta, desc, groups, shown, onShowAll, selected, onToggle, ranked, today, prefs, picked, lib }) {
   if (!groups.length) return null
-  const shown = all ? groups : groups.slice(0, SHOWN)
+  const keys = shown.map(g => g.key)
+  const every = keys.every(k => selected.has(k))
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-      <SectionHeading title={title} dot={color} meta={meta} desc={desc} />
+      <SectionHeading title={title} dot={color} meta={meta} desc={desc}
+        check={{ checked: every, indeterminate: !every && keys.some(k => selected.has(k)), onChange: () => onToggle(keys) }} />
       <div style={{ background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 'var(--rl)', boxShadow: 'var(--elev-1)', overflow: 'hidden' }}>
         {shown.map((g, i) => (
           <GroupRow key={g.id} g={g} rank={ranked ? i + 1 : null} today={today} prefs={prefs}
-            picked={picked} lib={lib} last={i === shown.length - 1} />
+            picked={picked} lib={lib} last={i === shown.length - 1}
+            checked={selected.has(g.key)} onToggle={() => onToggle([g.key])} />
         ))}
       </div>
       {groups.length > shown.length && (
-        <Disclosure open={false} onClick={() => setAll(true)}>Show all {groups.length.toLocaleString()}</Disclosure>
+        <Disclosure open={false} onClick={onShowAll}>Show all {groups.length.toLocaleString()}</Disclosure>
       )}
     </div>
   )
@@ -520,6 +528,17 @@ export default function Prune({ onNavigate }) {
   const [error, setError] = useState(null)
   const [prefs, setPrefsState] = useState(() => readPrefs(window.localStorage))
   const [filter, setFilterState] = useState(() => readFilter(window.sessionStorage))
+  const [selected, setSelected] = useState(() => new Set())
+  const [whole, setWhole] = useState({})        // the piles showing every row
+  const [aside, setAside] = useState({})        // which of Ignored and Deleted are open
+  const [busy, setBusy] = useState(false)
+  // A delete: the titles its dialog was opened on, then the operation, which
+  // goes on when the dialog is closed or the page is left.
+  const [deleting, setDeleting] = useState(null)
+  const [opId, setOpId] = useState(null)
+  const [showOp, setShowOp] = useState(false)
+  const [op, opLost] = usePruneOp(opId)
+  const toast = useToast()
   const timer = useRef(null)
   const alive = useRef(true)
 
@@ -555,7 +574,8 @@ export default function Prune({ onNavigate }) {
   // What the ranking on screen uses: an option it doesn't show isn't applied.
   const use = useMemo(() => inUse(prefs, filter), [prefs, filter])
   const allGroups = useMemo(() => (data?.units ? buildGroups(data, use.prefs, use.filter) : []), [data, use])
-  const groups = useMemo(() => filterGroups(allGroups, use.filter), [allGroups, use])
+  const listed = useMemo(() => allGroups.filter(g => g.pile !== 'ignored'), [allGroups])
+  const groups = useMemo(() => filterGroups(listed, use.filter), [listed, use])
   const picked = useMemo(() => pickedTrackers(data, use.filter), [data, use])
   const ranked = useMemo(() => rankCandidates(groups), [groups])
   const guarded = useMemo(() => groups.filter(g => g.pile === 'protected').sort((a, b) => b.freed - a.freed), [groups])
@@ -566,10 +586,100 @@ export default function Prune({ onNavigate }) {
   const tally = useMemo(() => classTally(allGroups), [allGroups])
   const lib = useMemo(() => libraryStats(allGroups), [allGroups])
   const today = data?.today
+  const ignored = useMemo(() => ignoredRows(data?.ignored, allGroups), [data, allGroups])
+  const pruned = useMemo(() => data?.pruned || [], [data])
+
+  const shown = useMemo(() => {
+    const rows = (k, gs) => (whole[k] ? gs : gs.slice(0, SHOWN))
+    return { candidate: rows('candidate', ranked), protected: rows('protected', guarded), unknown: rows('unknown', unknown) }
+  }, [whole, ranked, guarded, unknown])
+  const onScreen = useMemo(() => [...shown.candidate, ...shown.protected, ...shown.unknown], [shown])
+  const keys = useMemo(() => [
+    ...onScreen.map(g => g.key),
+    ...(aside.ignored ? ignored.map(e => `i:${e.id}`) : []),
+    ...(aside.pruned ? pruned.map(r => `d:${r.id}`) : []),
+  ], [onScreen, aside, ignored, pruned])
+  usePruneSelection(keys, setSelected)
+  const sel = useMemo(() => selectionOf(selected, onScreen, ignored, pruned), [selected, onScreen, ignored, pruned])
+  // One key, or a heading's: all of them on, unless every one already is.
+  const toggle = useCallback(ks => setSelected(prev => {
+    const next = new Set(prev)
+    const off = ks.every(k => prev.has(k))
+    for (const k of ks) off ? next.delete(k) : next.add(k)
+    return next
+  }), [])
+
+  // ── Ignoring, and bringing one back ──
+  // The row leaving one list for the other is the answer, so a toast says only
+  // what that can't: where the first one went, and that a show took every season.
+  // One on every press covered the bar's buttons while the next was picked.
+  const ignore = async (body, said) => {
+    setBusy(true)
+    try {
+      const r = await api.pruneIgnore(body)
+      setData(d => ({ ...d, ignored: r.ignored }))
+      setSelected(new Set())
+      if (said) toast(said, 'success')
+    } catch (e) {
+      toast(e.message, 'error')
+    }
+    setBusy(false)
+  }
+  const ignoreTitles = () => ignore({ add: ignoreEntries(sel.titles) }, ignored.length ? null
+    : `Ignored ${plural(sel.titles.length, 'title')}. ${sel.titles.length === 1 ? "It's" : "They're"} under Ignored titles, above the list.`)
+  const ignoreShows = () => ignore({ add: sel.shows },
+    `Ignored ${sel.shows.length === 1 ? `every season of ${sel.shows[0].title}` : plural(sel.shows.length, 'whole show')}.`)
+  const stopIgnoring = () => ignore({ remove: sel.ignored.map(e => e.id) })
+  const regrab = async () => {
+    setBusy(true)
+    let asked = 0
+    const problems = [], searching = new Set()
+    for (const r of sel.pruned) {
+      try {
+        const got = await api.pruneRegrab(r.id)
+        asked += 1
+        got.searching.forEach(name => searching.add(name))
+        problems.push(...got.problems)
+        setData(d => ({ ...d, pruned: got.pruned }))
+      } catch (e) {
+        problems.push(e.message)
+      }
+    }
+    setBusy(false)
+    if (asked) {
+      toast(`Searching for ${plural(asked, 'title')} again in ${[...searching].join(' and ')}.`, 'success')
+      setSelected(new Set())
+    }
+    if (problems.length) toast([...new Set(problems)].join(' '), 'error', 10000)
+  }
+
+  // ── Deleting ──
+  // One started elsewhere, or before this page was left and opened again.
+  useEffect(() => { if (data?.running) setOpId(id => id || data.running) }, [data])
+  const ended = op && op.state !== 'running' ? op : null
+  useEffect(() => {
+    if (!ended) return
+    setSelected(new Set())
+    load(false)
+    if (!showOp) {
+      const done = ended.titles.filter(t => t.status === 'done').length
+      toast(ended.state === 'lost' ? ended.message : `Prune deleted ${done} of ${plural(ended.titles.length, 'title')}.`,
+        ended.state !== 'lost' && done === ended.titles.length ? 'success' : 'warning')
+      setOpId(null)
+    }
+  }, [ended?.id])  // eslint-disable-line react-hooks/exhaustive-deps
+  const onDeleting = useCallback(id => { setOpId(id); setShowOp(true); setDeleting(null); setSelected(new Set()) }, [])
+  const onStale = useCallback(() => load(false), [load])
+  const closeDialog = () => {
+    setDeleting(null)
+    setShowOp(false)
+    if (ended) setOpId(null)
+  }
+  const most = data?.titles_max || 50
 
   const header = (
     <WorkflowHeader title="Prune" accent={ACCENT}
-      blurb="Library titles that are safest to delete: big, not watched by the people you count, and not earning on the trackers you pick. A title goes with every torrent holding its files, so a pack's seasons go together. This page only lists. Nothing here deletes yet." />
+      blurb="Library titles that are safest to delete: big, not watched by the people you count, and not earning on the trackers you pick. A title goes with every torrent holding its files, so a pack's seasons go together. Delete the ones you pick, or ignore one to keep it off the list." />
   )
 
   if (data && !data.enabled) {
@@ -613,8 +723,20 @@ export default function Prune({ onNavigate }) {
   }
   if (data?.uploads?.first_day) statusBits.push(`upload measured since ${dayText(Math.floor(Date.parse(data.uploads.first_day + 'T00:00:00Z') / 86400000), today)}`)
   const filtered = isFiltered(use.filter)
-  const unknownHidden = onWatch(use.filter) ? allGroups.filter(g => g.pile === 'unknown').length : 0
+  const unknownHidden = onWatch(use.filter) ? listed.filter(g => g.pile === 'unknown').length : 0
   const typical = lib.n ? typicalText(lib, use.prefs, formatBytes) : null
+  const pile = { selected, onToggle: toggle, today, prefs: use.prefs, picked, lib }
+  const tooMany = sel.candidates.length > most
+  const running = !!opId && !ended
+  const summary = [
+    sel.titles.length > 0 && `${plural(sel.titles.length, 'title')} selected`,
+    sel.candidates.length > 0 && `up to ${formatBytes(sel.freed)} freed`,
+    sel.blocked > 0 && `${sel.blocked === sel.titles.length ? (sel.blocked === 1 ? "it can't" : "none can") : `${sel.blocked} can't`} be deleted, only ignored`,
+    tooMany && `${most} at most can be deleted at a time`,
+    !tooMany && running && sel.candidates.length > 0 && 'a delete is already running',
+    sel.ignored.length > 0 && `${plural(sel.ignored.length, 'ignored title')} selected`,
+    sel.pruned.length > 0 && `${plural(sel.pruned.length, 'deleted title')} selected`,
+  ].filter(Boolean).join(' · ')
 
   return (
     <WorkflowPage>
@@ -629,6 +751,15 @@ export default function Prune({ onNavigate }) {
           {job.done != null && (
             <span style={READOUT}>{job.total != null ? `${job.done.toLocaleString()} of ${job.total.toLocaleString()}` : job.done.toLocaleString()}</span>
           )}
+        </div>
+      )}
+
+      {running && !showOp && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, ...CAPTION }}>
+          <Spinner />
+          <span>Deleting titles</span>
+          {op && <span style={READOUT}>{op.done} of {op.total}</span>}
+          <Button size="sm" onClick={() => setShowOp(true)}>Show progress</Button>
         </div>
       )}
 
@@ -681,7 +812,7 @@ export default function Prune({ onNavigate }) {
             {filtered && (
               <div style={{ display: 'flex', alignItems: 'center', gap: '4px 12px', flexWrap: 'wrap' }}>
                 <span style={CAPTION}>
-                  Showing {groups.length.toLocaleString()} of {plural(allGroups.length, 'title')}.
+                  Showing {groups.length.toLocaleString()} of {plural(listed.length, 'title')}.
                   {unknownHidden > 0 && ` ${plural(unknownHidden, 'Unknown title')} ${unknownHidden === 1 ? 'is' : 'are'} left out, since nobody's plays can be read for ${unknownHidden === 1 ? 'it' : 'them'}.`}
                 </span>
                 <Button size="sm" variant="ghost" onClick={() => setFilter(withoutFilters(filter))}>Clear filters</Button>
@@ -689,7 +820,38 @@ export default function Prune({ onNavigate }) {
             )}
           </div>
 
-          {groups.length === 0 && (allGroups.length > 0 ? (
+          {(ignored.length > 0 || pruned.length > 0) && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px 22px' }}>
+                {ignored.length > 0 && (
+                  <Disclosure open={!!aside.ignored} onClick={() => setAside(a => ({ ...a, ignored: !a.ignored }))}>
+                    Ignored titles <span style={READOUT}>{ignored.length.toLocaleString()}</span>
+                  </Disclosure>
+                )}
+                {pruned.length > 0 && (
+                  <Disclosure open={!!aside.pruned} onClick={() => setAside(a => ({ ...a, pruned: !a.pruned }))}>
+                    Deleted titles <span style={READOUT}>{pruned.length.toLocaleString()}</span>
+                  </Disclosure>
+                )}
+              </div>
+              {aside.ignored && ignored.length > 0 && (
+                <>
+                  <span style={CAPTION}>Ignored titles stay off the list in every ranking and can't be deleted from here. Select one to stop ignoring it.</span>
+                  <IgnoredList rows={ignored} selected={selected} onToggle={toggle} today={today} />
+                </>
+              )}
+              {aside.pruned && pruned.length > 0 && (
+                <>
+                  <span style={CAPTION}>What Prune deleted, newest first. Select one to re-grab it: Sonarr or Radarr monitors it again and searches for it, by its own quality profile.</span>
+                  <PrunedList rows={pruned} selected={selected} onToggle={toggle} today={today} client={data.client} />
+                </>
+              )}
+            </div>
+          )}
+
+          {groups.length === 0 && (allGroups.length > 0 && !listed.length ? (
+            <EmptyState title="Nothing left to list" sub="Every title in the library is ignored." />
+          ) : listed.length > 0 ? (
             <EmptyState title="No title to show" sub="No title passes the filters set under Rank by.">
               <Button onClick={() => setFilter(withoutFilters(filter))}>Clear filters</Button>
             </EmptyState>
@@ -697,18 +859,43 @@ export default function Prune({ onNavigate }) {
             <EmptyState title="Nothing to list" sub="No title Sonarr or Radarr holds was found in the last scan." />
           ))}
 
-          <Pile title="Candidates" color={ACCENT} groups={ranked} ranked today={today} prefs={use.prefs}
-            picked={picked} lib={lib} meta={`${ranked.length.toLocaleString()} · ${formatBytes(candidateBytes)}`}
+          <Pile {...pile} title="Candidates" color={ACCENT} groups={ranked} ranked shown={shown.candidate}
+            onShowAll={() => setWhole(w => ({ ...w, candidate: true }))} meta={`${ranked.length.toLocaleString()} · ${formatBytes(candidateBytes)}`}
             desc={`Each badge is something that put a title here. A percentage is where it stands in your whole library: "biggest 3%" is among the largest 3% of titles.${typical ? ` ${typical}` : ''}`} />
-          <Pile title="Protected" color="var(--green)" groups={guarded} today={today} prefs={use.prefs}
-            picked={picked} lib={lib} meta={guarded.length.toLocaleString()}
+          <Pile {...pile} title="Protected" color="var(--green)" groups={guarded} shown={shown.protected}
+            onShowAll={() => setWhole(w => ({ ...w, protected: true }))} meta={guarded.length.toLocaleString()}
             desc="Watched, kept, new, or still owed seed time. They're protected whichever ranking is picked, and each says why." />
-          <Pile title="Unknown" color="var(--text-dim)" groups={unknown} today={today} prefs={use.prefs}
-            picked={picked} lib={lib} meta={unknown.length.toLocaleString()}
+          <Pile {...pile} title="Unknown" color="var(--text-dim)" groups={unknown} shown={shown.unknown}
+            onShowAll={() => setWhole(w => ({ ...w, unknown: true }))} meta={unknown.length.toLocaleString()}
             desc={w?.ok === false
               ? "The watch history couldn't be read, so nobody's plays can be. An unknown title is never a candidate."
               : "Plex couldn't place these, so nobody's plays can be read for them. An unknown title is never a candidate."} />
+
+          {summary && (
+            <ActionBar summary={summary}>
+              {sel.ignored.length > 0 && <Button onClick={stopIgnoring} disabled={busy}>Stop ignoring ({sel.ignored.length})</Button>}
+              {sel.pruned.length > 0 && <Button onClick={regrab} disabled={busy}>Re-grab ({sel.pruned.length})</Button>}
+              {sel.shows.length > 0 && (
+                <Button onClick={ignoreShows} disabled={busy} title="Every season, and any added later">
+                  {sel.shows.length === 1 ? 'Ignore whole show' : `Ignore ${sel.shows.length} whole shows`}
+                </Button>
+              )}
+              {sel.titles.length > 0 && <Button onClick={ignoreTitles} disabled={busy}>Ignore ({sel.titles.length})</Button>}
+              {sel.candidates.length > 0 && (
+                <Button variant="danger" disabled={busy || tooMany || running}
+                  onClick={() => setDeleting(ignoreEntries(sel.candidates))}>
+                  Delete {plural(sel.candidates.length, 'title')}…
+                </Button>
+              )}
+            </ActionBar>
+          )}
         </>
+      )}
+      {(deleting || (opId && showOp)) && (
+        <DeleteDialog titles={deleting || []} list={data} listError={error} lastSeeders={prefs.lastSeeders}
+          client={data?.client || 'the client'}
+          opId={deleting ? null : opId} op={op} lost={opLost}
+          onDeleting={onDeleting} onStale={onStale} onClose={closeDialog} onNavigate={onNavigate} />
       )}
       <SpinKeyframes />
     </WorkflowPage>

@@ -14,7 +14,7 @@ starts from a disk that's filling up, and reads your watch history from Plex.
 | [Triage](#triage) | Torrents that are in some kind of trouble | An import, an exclusion, or a client delete |
 | [Dedupe](#dedupe) | The same bytes stored twice | A script that replaces copies with hardlinks |
 | [Trumped](#trumped) | A trumped release and its cross-seeds | The old group gone, the replacement grabbed |
-| [Prune](#prune) | Titles that take space and aren't watched or earning | A ranked list (it doesn't delete yet) |
+| [Prune](#prune) | Titles that take space and aren't watched or earning | A confirmed delete, through Sonarr/Radarr and your client |
 
 Nothing here acts on its own. Every workflow ends with either a script you read
 before running, or a confirmed action on selections you made.
@@ -972,22 +972,24 @@ release has been replaced; the manual version of this is finding every
 cross-seed of the old release, removing them all, and searching for the new one
 by hand.
 
-Paste the PM. auditorr parses the old and new release names and walks you
-through it:
+It takes four steps:
 
-1. **Pick the tracker that sent the PM** (optional). Its torrents and its copy
-   of the replacement come first.
+1. **Paste the PM** and pick the tracker that sent it (optional; its torrents
+   and its copy of the replacement come first), then **Find matching torrents**.
+   auditorr reads the old and new release names out of the PM and looks for the
+   old one in your client. The names stay on the page, and you can correct them
+   and search again. If it can't find both names in the PM, it shows the two
+   fields for you to fill in. **Enter titles manually** goes straight to them.
 2. **Confirm the group.** auditorr queries your client live for torrents
    matching the old release and lists every one that shares its title, the PM's
    tracker's first. The closest match is pre-selected, on the PM's tracker
    unless another tracker holds a clearly closer name. A torrent named like the
    replacement — a REPACK you've already grabbed, say — is listed last and never
    pre-selected. You confirm which are really yours before anything is touched.
-3. **Expand to cross-seeds.** Each confirmed torrent is expanded into every
-   torrent sharing its files, followed all the way through — a torrent sharing
-   files with a cross-seed is in the group too. That is the whole set that has
-   to go together.
-4. **Pick the replacement.** auditorr finds the Sonarr/Radarr entry from the
+   Each confirmed torrent is then expanded into every torrent sharing its files,
+   followed all the way through — a torrent sharing files with a cross-seed is
+   in the group too. That is the whole set that has to go together.
+3. **Pick the replacement.** auditorr finds the Sonarr/Radarr entry from the
    files the group is hardlinked to, falling back to the new release's name,
    and searches it. The exact replacement on the PM's tracker is shown as
    **Grab this one**, and every other release it found is folded under it.
@@ -998,9 +1000,9 @@ through it:
    your torrent without putting a seed back. Long lists get a filter box, and a release
    named like the one you're removing is listed last. If a second
    Sonarr/Radarr instance also holds the group's files (a 4K Radarr beside your
-   main one, say), step 4 says so — `on Radarr · also Radarr 4K` — naming the
+   main one, say), this step says so — `on Radarr · also Radarr 4K` — naming the
    instance the search and the grab go to.
-5. **Execute.** The replacement is grabbed through Sonarr/Radarr **first**, and
+4. **Execute.** The replacement is grabbed through Sonarr/Radarr **first**, and
    the old group is removed via the client only once the arr has accepted it —
    so a grab that fails leaves your files exactly where they were. auditorr then
    follows the download into your library — it shows up in the **Import Jobs**
@@ -1074,8 +1076,10 @@ from Tautulli's too if you use it, merged, so it needs a
 [Media Server](configuration.md#media-server-prune) set up in Settings. It's
 off until then.
 
-**This first version only lists.** Nothing on the page deletes yet: check its
-ranking against what you know of your library first.
+Select titles to [delete them](#deleting-a-title) or to
+[ignore them](#ignoring-a-title). Nothing is ever selected for you, and deleting
+is off until you allow it in Settings, so you can check the ranking against what
+you know of your library first.
 
 ### What a row is
 
@@ -1192,7 +1196,6 @@ the same way, an *Unknown* title is left out of *Watched*'s filters, and the
 page says how many were.
 
 Hover a row's rank for its score and how each of the four made it up.
-Nothing is selected for you.
 
 ### Watch classes
 
@@ -1222,6 +1225,79 @@ watched. *Put the classes back to their defaults* undoes every change here.
 Your ranking choices are kept in your browser. The trackers picked and every
 filter are kept only until you close the tab, so one left from last week never
 hides a title. While a filter is on, the page says how many titles it's showing.
+
+### Ignoring a title
+
+Some titles will always look like good candidates and you'll always want to keep
+them. Select them, in any pile, and press **Ignore**: they leave the list in
+every ranking, and Prune won't delete them. **Ignore whole show** covers every
+season of the show, including ones you don't have yet. If one season of a pack is
+ignored, the whole row goes, since the row could only be deleted whole.
+
+*Ignored titles*, above the list, has them all. Select one there and press
+**Stop ignoring** to put it back. The list is kept by auditorr rather than your
+browser, so it's the same on every device.
+
+To keep a title everywhere rather than only here, use a *keep* label in Plex or a
+*keep* tag in Sonarr/Radarr. Those still show under *Protected*, with the reason.
+
+### Deleting a title
+
+Two settings allow it, both off by default:
+[Library deletion](configuration.md#library-deletion-allow_library_delete) for
+the files in your library, and
+[Workflow torrent deletion](configuration.md#workflow-torrent-deletion-allow_client_delete)
+for the torrents. Both are needed for a title that has a torrent, because
+deleting either half alone frees nothing.
+
+Only a candidate can be deleted. A protected or unknown title can only be
+ignored; to delete one anyway, change its class's priority under
+[Watch classes](#watch-classes), or delete it in Sonarr or Radarr.
+
+**1. The check.** Select up to 50 candidates and press **Delete**. Nothing is
+deleted yet: auditorr reads Plex, Sonarr/Radarr, your torrent client and the disk
+as they are now, and lists what can go and what each title frees. A title is left
+out, with the reason, when:
+
+- someone is playing it, or it's been watched since the list was built;
+- you've ignored it, or it has your *keep* label or tag;
+- Sonarr or Radarr doesn't answer, or has a download for it in its queue, or its
+  library files aren't the ones the last scan saw;
+- a torrent was added to its files since the last scan, one of its torrents isn't
+  complete, or your client didn't give every file list, so another torrent could
+  be using them;
+- it still owes a tracker seed time, or has no more seeders than *Last seeders*
+  allows;
+- a link outside the title holds every file, so deleting it would free nothing.
+
+If Plex or your client doesn't answer, nothing can be checked and nothing can be
+deleted. The check works with both settings off too, as a way to see what would
+go.
+
+**2. The delete.** After you confirm, auditorr takes the titles one at a time and
+checks each again first. One that changed since you confirmed is left alone. For
+the rest:
+
+1. Sonarr or Radarr unmonitors the title, so nothing grabs it again.
+2. Sonarr or Radarr deletes its library files.
+3. auditorr checks the torrents once more, then your client removes them with
+   their files.
+
+The library goes first on purpose. If something fails part way, the files are
+still in your torrents, the torrents are left alone, and the row says how far it
+got. You can close the dialog, or the page, and the delete carries on; *Stop after
+this title* ends it between titles.
+
+**Recycling bins.** If Sonarr or Radarr has a recycling bin set up, deleted library
+files move there, and their space comes back only when the bin is emptied. The
+dialog says so, and counts that space as *later*.
+
+**Bringing one back.** The title stays in Sonarr or Radarr, unmonitored. *Deleted
+titles*, above the list, has the last 200 with what each freed. Select one and
+press **Re-grab**: Sonarr or Radarr monitors what it monitored before, plus every
+episode that had a file, and searches for it by its own quality profile. Sonarr
+skips a series that isn't monitored at all, and the page tells you when that's
+why.
 
 ## Deleting torrents safely
 
@@ -1259,6 +1335,10 @@ files*, or *delete files of N*.
 Afterwards auditorr looks at your client again. Rows whose torrent is gone
 clear; a torrent that is still listed, or sits on an instance that didn't answer,
 stays, marked **removal unconfirmed**, until the next scan.
+
+[Prune](#deleting-a-title) uses the same checks and is stricter about them: since
+the point is to free the space, a title whose files it can't be sure about is left
+out whole, rather than having its torrents removed and the files kept.
 
 The confirmation dialog shows every torrent's hash, tracker, seeding time, size
 and file paths, and marks each one's files as deleted or kept, with the reason —

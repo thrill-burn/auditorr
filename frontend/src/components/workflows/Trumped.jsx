@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react'
-import { createPortal } from 'react-dom'
+import { createPortal, flushSync } from 'react-dom'
 import { api } from '../../api'
 import { formatBytes } from '../../utils'
 import { useToast } from '../Toast'
@@ -134,7 +134,7 @@ function NoneRow({ selected, onSelect, label }) {
   )
 }
 
-// ── Step 4: the release to grab ───────────────────────────────────────────────
+// ── Step 3: the release to grab ───────────────────────────────────────────────
 // The exact release on the tracker that sent the PM is what the user means to
 // grab, so it is not a row in a list: it is the answer, stated. Anything else —
 // the same release on another tracker, a near match — is an edge case, and the
@@ -172,8 +172,8 @@ function RecommendedRelease({ cand, selected, onSelect, indexer }) {
 }
 
 // Every candidate the server returned, in its order — the PM's tracker first,
-// then the rest, then the tail the server flags: in step 4 a release named like
-// one being removed (TR19), in step 3 a torrent named like the replacement
+// then the rest, then the tail the server flags: in step 3 a release named like
+// one being removed (TR19), in step 2 a torrent named like the replacement
 // (TR20). A tracker spells names its own way, so the one the user came for can
 // score as a near match or not at all — it has to be reachable anyway.
 const LIST_HEADER = {
@@ -226,7 +226,7 @@ function CandidateList({ label, rows, keyOf, chosenKey, onChoose, indexer, other
   )
 }
 
-// Step 3 says why the selected torrent is not the first one listed: a confident
+// Step 2 says why the selected torrent is not the first one listed: a confident
 // match elsewhere beat everything on the PM's tracker, and it is the safer seed
 // to expand (TR20).
 function PickNote({ pick, chosenKey, indexer }) {
@@ -241,7 +241,7 @@ function PickNote({ pick, chosenKey, indexer }) {
   )
 }
 
-// What step 4 says when nothing is pre-selected. Only an exact name ever is, so
+// What step 3 says when nothing is pre-selected. Only an exact name ever is, so
 // this has to say where to look instead — the PM's tracker, whose own spelling
 // of the name is the likeliest reason there was no exact match.
 function NoExactMatch({ search, candidates, indexer, service }) {
@@ -263,7 +263,7 @@ function NoExactMatch({ search, candidates, indexer, service }) {
   )
 }
 
-// ── Step 3: the confirm table ─────────────────────────────────────────────────
+// ── Step 2: the confirm table ─────────────────────────────────────────────────
 // `hardlinked` is the most important column here: it is the only thing between
 // "remove with files" and destroying the only copy. `null` is an unknown and
 // never renders as a tick.
@@ -452,7 +452,7 @@ export default function Trumped({ onNavigate, initialOldTitle, triageDeadSeeds }
   const [clientDeleteAllowed, setClientDeleteAllowed] = useState(false)
   const [clientName, setClientName] = useState('the client')
 
-  const [busy, setBusy]       = useState(null)   // 'parse'|'group'|'search'|'execute'
+  const [busy, setBusy]       = useState(null)   // 'find'|'group'|'search'|'execute'
   const [error, setError]     = useState(null)
   // A 409 `registration_ambiguous` (S05): a torrent registered on more than one
   // instance, which the server will not pick between on the user's behalf.
@@ -465,6 +465,7 @@ export default function Trumped({ onNavigate, initialOldTitle, triageDeadSeeds }
   const mountedRef   = useRef(true)
   const watchPollRef = useRef(null)
   const operationRef = useRef(null)   // this confirmation's operation id (S09)
+  const findRef      = useRef(0)      // the newest phase 1 request; an edit makes its answer stale
   const pmRef        = useRef(null)   // step 1's textarea
   const focusPmRef   = useRef(false)  // set by "Trump another": focus it once it mounts
   useEffect(() => () => { mountedRef.current = false; clearTimeout(watchPollRef.current) }, [])
@@ -484,12 +485,15 @@ export default function Trumped({ onNavigate, initialOldTitle, triageDeadSeeds }
   const titlesKey = oldTitles.map(t => t.trim()).filter(Boolean).join('\n')
   // Keyed on the group's membership, not the object (TR24). Execute's 409
   // `partial` marks the same group partial with a new object, and keying on
-  // the object threw away step 4's search, so the user acknowledged in step 3
+  // the object threw away step 3's search, so the user acknowledged in step 2
   // and had to search again.
   const groupKey = group
     ? group.torrents.map(t => t.reg || `${t.instance_id ?? ''}:${t.hash}`).sort().join(',')
     : ''
-  useEffect(() => { setPicks(null); setSelected({}); setGroup(null) }, [titlesKey, indexer, newTitle])
+  useEffect(() => {
+    findRef.current++
+    setPicks(null); setSelected({}); setGroup(null)
+  }, [titlesKey, indexer, newTitle])
   useEffect(() => { setSearch(null); setConflict(null); setChosenRelease(null) }, [newTitle, groupKey])
   useEffect(() => { setAckPartial(false) }, [groupKey])
 
@@ -501,7 +505,7 @@ export default function Trumped({ onNavigate, initialOldTitle, triageDeadSeeds }
     operationRef.current = null
   }, [])
 
-  // The same reset from the foot of step 5, where a finished swap leaves the
+  // The same reset from the foot of step 4, where a finished swap leaves the
   // user, so a run of PMs doesn't mean scrolling back to the header each time.
   // The import panel keeps following the last grab.
   const trumpAnother = () => { focusPmRef.current = true; reset() }
@@ -512,34 +516,53 @@ export default function Trumped({ onNavigate, initialOldTitle, triageDeadSeeds }
     pmRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' })
   }, [parsed])
 
-  const handleParse = async () => {
-    setBusy('parse'); setError(null)
+  // One click from the PM to its torrents (TR27): read the two names, then run
+  // phase 1 with them. It stops at the title fields when the PM didn't give
+  // both. Without the old one there is nothing to look for, and without the new
+  // one phase 1 can't keep a replacement already in the client from being
+  // pre-selected for deletion (TR20).
+  const handleFromPm = async () => {
+    setBusy('find'); setError(null)
+    let olds = [], next = '', problem = null
     try {
       const r = await api.trumpParse(pmText)
-      setOldTitles(r.old_titles || []); setNewTitle(r.new_title); setParsed(true)
+      olds = r.old_titles || []; next = r.new_title || ''
+      if (!olds.length) problem = 'No trumped release found in that PM. Fill it in, then find its torrents.'
+      else if (!next) problem = 'No replacement release found in that PM. Fill it in, then find the torrents.'
     } catch (e) {
       // Parse failure: drop into manual entry rather than blocking
-      setParsed(true)
-      toast(e.message, 'info')
+      problem = e.message
     }
-    setBusy(null)
+    // Flushed before phase 1 is asked: the effect that clears the picks when a
+    // title changes has to run before its answer lands, never after.
+    flushSync(() => { setOldTitles(olds); setNewTitle(next); setParsed(true) })
+    if (problem) {
+      toast(problem, 'info')
+      setBusy(null)
+      return
+    }
+    await handleFindTorrents(olds, next)
   }
 
   // Phase 1 — fetch the ranked candidate torrents for each trumped title.
-  const handleFindTorrents = async () => {
-    setBusy('group'); setError(null)
+  const handleFindTorrents = async (olds, next) => {
+    setBusy('find'); setError(null)
+    const request = ++findRef.current
     try {
       // The new title keeps a replacement already in the client from being
       // pre-selected for deletion (TR20).
-      const r = await api.trumpResolveGroup(oldTitles.filter(t => t.trim()), null, indexer, newTitle.trim())
-      setPicks(r.picks || [])
-      // Keyed by position, not title: a PM listing one release twice — or two
-      // lines that trim alike — used to highlight and deselect together (TR15).
-      const sel = {}
-      ;(r.picks || []).forEach((p, i) => { sel[i] = p.auto })
-      setSelected(sel)
+      const r = await api.trumpResolveGroup(olds.filter(t => t.trim()), null, indexer, next.trim())
+      // Answered for titles or a tracker that have since been edited.
+      if (request === findRef.current) {
+        setPicks(r.picks || [])
+        // Keyed by position, not title: a PM listing one release twice — or two
+        // lines that trim alike — used to highlight and deselect together (TR15).
+        const sel = {}
+        ;(r.picks || []).forEach((p, i) => { sel[i] = p.auto })
+        setSelected(sel)
+      }
     } catch (e) {
-      setError(e.message)
+      if (request === findRef.current) setError(e.message)
     }
     setBusy(null)
   }
@@ -565,7 +588,7 @@ export default function Trumped({ onNavigate, initialOldTitle, triageDeadSeeds }
   const handleSearch = async (arrItem) => {
     setBusy('search'); setError(null); setConflict(null)
     try {
-      // The PM's names and the group's own: how step 4 tells the trumped
+      // The PM's names and the group's own: how step 3 tells the trumped
       // release, often still cached on an indexer, from its replacement.
       const removing = [...new Set([...oldTitles, ...group.torrents.map(t => t.name)]
         .map(t => String(t || '').trim()).filter(Boolean))]
@@ -658,7 +681,7 @@ export default function Trumped({ onNavigate, initialOldTitle, triageDeadSeeds }
       } else if (e.code === 'only_copy') {
         setOnlyCopy(e.data)
       } else if (e.code === 'group_changed') {
-        // Back to step 3: the picks stay, the group is re-resolved on one click.
+        // Back to step 2: the picks stay, the group is re-resolved on one click.
         setOnlyCopy(null); setGroup(null); setError(e.message)
       } else if (e.code === 'partial') {
         setOnlyCopy(null)
@@ -694,10 +717,9 @@ export default function Trumped({ onNavigate, initialOldTitle, triageDeadSeeds }
   const removeBlocked = !clientDeleteAllowed || (group?.partial && !ackPartial)
 
   // Step gating
-  const step2 = parsed
-  const step3 = parsed && picks != null
-  const step4 = step3 && (search != null || conflict != null)
-  const step5 = step3 && search != null
+  const step2 = parsed && picks != null
+  const step3 = step2 && (search != null || conflict != null)
+  const step4 = step2 && search != null
 
   return (
     <WorkflowPage>
@@ -719,12 +741,12 @@ export default function Trumped({ onNavigate, initialOldTitle, triageDeadSeeds }
       <RegistrationWarning refusal={ambiguity} />
 
       <div style={{ background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 'var(--rl)', boxShadow: 'var(--elev-1)', padding: '20px 22px' }}>
-        {/* Step 1 — paste PM */}
-        <StepShell n={1} active done={parsed} title="Paste the trump PM">
-          {!parsed ? (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+        {/* Step 1 — the PM and the tracker that sent it, one click to its torrents */}
+        <StepShell n={1} active done={step2} title="Paste the trump PM">
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            {!parsed ? (
               <textarea
-                ref={pmRef}
+                ref={pmRef} aria-label="Trump PM"
                 value={pmText} onChange={e => setPmText(e.target.value)}
                 placeholder={SAMPLE_PM}
                 rows={7}
@@ -734,60 +756,55 @@ export default function Trumped({ onNavigate, initialOldTitle, triageDeadSeeds }
                   fontFamily: 'var(--mono)', fontSize: 'var(--font-base)', lineHeight: 1.5, resize: 'vertical',
                 }}
               />
-              <div style={{ display: 'flex', gap: 8 }}>
-                <Button variant="primary" onClick={handleParse} disabled={busy != null || !pmText.trim()}>
-                  {busy === 'parse' ? 'Parsing…' : 'Parse PM'}
+            ) : (
+              <>
+                <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  <span style={{ fontSize: 'var(--font-sm)', color: 'var(--text-dim)' }}>
+                    Trumped (old) release{oldTitles.length > 1 ? `s — ${oldTitles.length} torrents, one per line` : ' — one per line'}
+                  </span>
+                  <textarea
+                    value={oldTitles.join('\n')}
+                    onChange={e => setOldTitles(e.target.value.split('\n'))}
+                    rows={Math.min(Math.max(oldTitles.length, 1), 12)}
+                    style={{
+                      width: '100%', boxSizing: 'border-box', padding: '7px 10px', borderRadius: 'var(--r)',
+                      border: '1px solid var(--border2)', background: 'var(--surface2)', color: 'var(--text)',
+                      fontFamily: 'var(--mono)', fontSize: 'var(--font-base)', lineHeight: 1.5, resize: 'vertical',
+                    }}
+                  />
+                </label>
+                <Field label="Replacement (new) release" value={newTitle} onChange={setNewTitle} mono />
+              </>
+            )}
+            <div style={{ display: 'flex', alignItems: 'flex-end', gap: 8, flexWrap: 'wrap' }}>
+              <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <span style={{ fontSize: 'var(--font-sm)', color: 'var(--text-dim)' }}>Tracker that sent it (optional — its torrents and its copy of the replacement come first)</span>
+                <select
+                  value={indexer} onChange={e => setIndexer(e.target.value)}
+                  style={{ height: 'var(--control-h-lg)', padding: '0 10px', borderRadius: 'var(--r)', border: '1px solid var(--border2)', background: 'var(--surface2)', color: 'var(--text)', fontSize: 'var(--font-base)', minWidth: 220 }}
+                >
+                  <option value="">Any tracker</option>
+                  {indexers.map(name => <option key={name} value={name}>{name}</option>)}
+                </select>
+              </label>
+              {picks == null && (
+                <Button variant="primary"
+                  onClick={() => (parsed ? handleFindTorrents(oldTitles, newTitle) : handleFromPm())}
+                  disabled={busy != null || !(parsed ? oldTitles.some(t => t.trim()) : pmText.trim())}>
+                  {busy === 'find' ? 'Finding torrents…' : 'Find matching torrents →'}
                 </Button>
+              )}
+              {!parsed && (
                 <Button onClick={() => setParsed(true)} disabled={busy != null}>
                   Enter titles manually
                 </Button>
-              </div>
+              )}
             </div>
-          ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-              <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                <span style={{ fontSize: 'var(--font-sm)', color: 'var(--text-dim)' }}>
-                  Trumped (old) release{oldTitles.length > 1 ? `s — ${oldTitles.length} torrents, one per line` : ' — one per line'}
-                </span>
-                <textarea
-                  value={oldTitles.join('\n')}
-                  onChange={e => setOldTitles(e.target.value.split('\n'))}
-                  rows={Math.min(Math.max(oldTitles.length, 1), 12)}
-                  style={{
-                    width: '100%', boxSizing: 'border-box', padding: '7px 10px', borderRadius: 'var(--r)',
-                    border: '1px solid var(--border2)', background: 'var(--surface2)', color: 'var(--text)',
-                    fontFamily: 'var(--mono)', fontSize: 'var(--font-base)', lineHeight: 1.5, resize: 'vertical',
-                  }}
-                />
-              </label>
-              <Field label="Replacement (new) release" value={newTitle} onChange={setNewTitle} mono />
-            </div>
-          )}
-        </StepShell>
-
-        {/* Step 2 — select tracker */}
-        <StepShell n={2} active={step2} done={picks != null} title="Which tracker sent the PM?">
-          <div style={{ display: 'flex', alignItems: 'flex-end', gap: 10, flexWrap: 'wrap' }}>
-            <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-              <span style={{ fontSize: 'var(--font-sm)', color: 'var(--text-dim)' }}>Indexer (optional — its torrents and its copy of the replacement come first)</span>
-              <select
-                value={indexer} onChange={e => setIndexer(e.target.value)}
-                style={{ padding: '7px 10px', borderRadius: 'var(--r)', border: '1px solid var(--border2)', background: 'var(--surface2)', color: 'var(--text)', fontSize: 'var(--font-base)', minWidth: 220 }}
-              >
-                <option value="">Any indexer</option>
-                {indexers.map(name => <option key={name} value={name}>{name}</option>)}
-              </select>
-            </label>
-            {picks == null && (
-              <Button variant="primary" onClick={handleFindTorrents} disabled={busy != null || !oldTitles.some(t => t.trim())}>
-                {busy === 'group' ? 'Finding torrents…' : 'Find matching torrents →'}
-              </Button>
-            )}
           </div>
         </StepShell>
 
-        {/* Step 3 — pick the torrents, then confirm the expanded group */}
-        <StepShell n={3} active={step3} done={search != null} title="Confirm the hardlink group to remove">
+        {/* Step 2 — pick the torrents, then confirm the expanded group */}
+        <StepShell n={2} active={step2} done={search != null} title="Confirm the hardlink group to remove">
           {picks && !group && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
               <div style={{ fontSize: 'var(--font-base)', color: 'var(--text-dim)', lineHeight: 1.6 }}>
@@ -858,8 +875,8 @@ export default function Trumped({ onNavigate, initialOldTitle, triageDeadSeeds }
           )}
         </StepShell>
 
-        {/* Step 4 — replacement release */}
-        <StepShell n={4} active={step4} done={result != null} title="Replacement release">
+        {/* Step 3 — replacement release */}
+        <StepShell n={3} active={step3} done={result != null} title="Replacement release">
           {conflict && (
             <WorkflowWarning>
               <div style={{ fontWeight: 600, marginBottom: 4 }}>Two answers for which title this is</div>
@@ -937,8 +954,8 @@ export default function Trumped({ onNavigate, initialOldTitle, triageDeadSeeds }
           )}
         </StepShell>
 
-        {/* Step 5 — execute */}
-        <StepShell n={5} active={step5 && result == null} done={result != null} title="Grab the replacement & remove the group">
+        {/* Step 4 — execute */}
+        <StepShell n={4} active={step4 && result == null} done={result != null} title="Grab the replacement & remove the group">
           {result ? (
             <div style={{ fontSize: 'var(--font-base)', color: 'var(--text)', lineHeight: 1.7 }}>
               {/* Stage by stage, in the order they ran (S09) — so a swap that
@@ -979,7 +996,7 @@ export default function Trumped({ onNavigate, initialOldTitle, triageDeadSeeds }
                 </Button>
               </div>
             </div>
-          ) : step5 && (
+          ) : step4 && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
               {!clientDeleteAllowed && (
                 <WorkflowWarning>

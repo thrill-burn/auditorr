@@ -731,9 +731,10 @@ def join_watch(cfg, row, titles, tag_labels, library, plays, local_path):
     series' own folder, which places every season of it. **Never by title**
     (B15). A unit Plex doesn't place is unknown, never "never watched".
 
-    Returns `(per_unit, counts)`: per unit `{'in_plex', 'kept', 'plays'}`, with
-    `kept` `'label'`, `'tag'` or None and each play `[epoch day, pct,
-    episode]`; counts `{'plays', 'joined', 'joined_plex', 'elsewhere', 'unjoined',
+    Returns `(per_unit, counts)`: per unit `{'in_plex', 'kept', 'plays',
+    'keys'}`, with `kept` `'label'`, `'tag'` or None, each play `[epoch day,
+    pct, episode]`, and `keys` what `watch.in_use` calls it (P20, never sent to
+    the page); counts `{'plays', 'joined', 'joined_plex', 'elsewhere', 'unjoined',
     'movies_placed', 'shows_placed', 'shows_no_folder'}`, where `joined_plex`
     is the joined plays from Plex's history (merged beside Tautulli's, the ones
     only Plex had, P15), `elsewhere` is
@@ -747,7 +748,7 @@ def join_watch(cfg, row, titles, tag_labels, library, plays, local_path):
     from arr import media_path_key
     units = row.get('units') or []
     n = len(units)
-    per = [{'in_plex': False, 'kept': None, 'plays': []} for _ in range(n)]
+    per = [{'in_plex': False, 'kept': None, 'plays': [], 'keys': []} for _ in range(n)]
     hashes, idx = row_join(row)
     label = str(cfg.get('PRUNE_KEEP_LABEL') or '').strip().lower()
     tag = str(cfg.get('PRUNE_KEEP_TAG') or '').strip().lower()
@@ -786,6 +787,7 @@ def join_watch(cfg, row, titles, tag_labels, library, plays, local_path):
             continue
         movie_unit[m['key']] = hit
         per[hit]['in_plex'] = True
+        per[hit]['keys'].append(('m', m['key']))
         if has_label(m) and per[hit]['kept'] is None:
             per[hit]['kept'] = 'label'
     show_series, show_known = {}, set()
@@ -802,8 +804,9 @@ def join_watch(cfg, row, titles, tag_labels, library, plays, local_path):
         if ser is None:
             continue
         show_series[s['key']] = ser
-        for i in series_seasons.get(ser, {}).values():
+        for season, i in series_seasons.get(ser, {}).items():
             per[i]['in_plex'] = True
+            per[i]['keys'] += [('s', s['key'], season), ('s', s['key'], None)]
             if has_label(s) and per[i]['kept'] is None:
                 per[i]['kept'] = 'label'
 
@@ -934,4 +937,238 @@ def unit_rows(row, titles, watch_per):
             'kept': None if w is None else w['kept'],
             'plays': [] if w is None else w['plays'],
         })
+    return out
+
+
+# ── Ignored titles (P18) ─────────────────────────────────────────────────────
+#
+# "Don't show me this one again" is a decision about the library, not about a
+# browser, so it's kept on the server (`app_meta`), and a delete refuses what
+# it names. Each entry is what one press ignored: a row's units, or a whole
+# show (a season of None), which covers the seasons it doesn't have yet.
+
+IGNORED_KEY = 'prune_ignored'
+IGNORED_MAX = 2000
+HISTORY_KEY = 'prune_history'
+HISTORY_MAX = 200
+_LABEL_MAX = 300
+
+
+def clean_units(raw):
+    """Posted units as `[[connection id, service, arr id, season], …]`, or None
+    for anything else. A movie's season is None, and a show's None is all of it."""
+    out = []
+    for u in raw if isinstance(raw, list) else ():
+        if not isinstance(u, (list, tuple)) or len(u) != 4:
+            return None
+        conn, service, arr_id, season = u
+        if service not in ('radarr', 'sonarr') or not isinstance(conn, str) or not conn \
+                or not _is_int(arr_id) or not (season is None or _is_int(season)) \
+                or (service == 'radarr' and season is not None):
+            return None
+        if [conn, service, arr_id, season] not in out:
+            out.append([conn, service, arr_id, season])
+    return out or None
+
+
+def _is_int(v):
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def covers(entry_units, unit):
+    """Whether an ignore entry's units name this one: itself, or its whole show."""
+    conn, service, arr_id, season = unit
+    for c, s, a, n in entry_units:
+        if c == conn and s == service and a == arr_id and (n == season or (s == 'sonarr' and n is None)):
+            return True
+    return False
+
+
+def ignored_by(entries, units):
+    """The first entry naming any of a group's units, or None. A group goes
+    whole, so one ignored season takes the pack it's in off the list."""
+    for e in entries or ():
+        if any(covers(e.get('units') or (), u) for u in units):
+            return e
+    return None
+
+
+def add_ignored(entries, wanted, at, new_id):
+    """`(entries, added)` with each of `wanted` (`{units, title, sub}`) ignored.
+
+    One already covered is left alone, and one that covers an older entry whole
+    (a show, over its season) replaces it, so stopping is one press."""
+    out, added = list(entries or ()), 0
+    for w in wanted:
+        units = clean_units(w.get('units'))
+        if units is None or all(any(covers(e['units'], u) for e in out) for u in units):
+            continue
+        out = [e for e in out if not all(covers(units, u) for u in e['units'])]
+        out.append({'id': new_id(), 'at': at, 'units': units,
+                    'title': str(w.get('title') or '')[:_LABEL_MAX],
+                    'sub': str(w.get('sub') or '')[:_LABEL_MAX]})
+        added += 1
+    return out[-IGNORED_MAX:], added
+
+
+# ── Deleting (P19, P20) ──────────────────────────────────────────────────────
+#
+# The rules of a delete that need no arr, client or disk of their own: what a
+# torrent near these files is, what's owed, what's freed. `app` reads each side
+# live and asks these.
+
+class RootIndex:
+    """Every live torrent by the folder or file its content sits at, so the
+    torrents near a path are found without walking the listing for each one.
+
+    A torrent's root is the client's `content_path`, and `save_path/name` (what
+    Trumped goes by). **A content path equal to the save path isn't one**: a
+    torrent of several files added without its own folder reports its category's
+    folder, which is above everything in it.
+    """
+
+    def __init__(self, rows):
+        self._at = {}
+        for r in rows:
+            for root in content_roots(r):
+                self._at.setdefault(root, []).append(r)
+        self._sorted = sorted(self._at)
+
+    def near(self, path):
+        """The torrents whose content is at `path`, under it, or holds it."""
+        path = str(path or '').replace('\\', '/').rstrip('/')
+        if not path:
+            return []
+        out = list(self._at.get(path, ()))
+        below = path + '/'
+        i = bisect_left(self._sorted, below)
+        while i < len(self._sorted) and self._sorted[i].startswith(below):
+            out.extend(self._at[self._sorted[i]])
+            i += 1
+        while '/' in path[1:]:
+            path = path.rsplit('/', 1)[0]
+            out.extend(self._at.get(path, ()))
+        return out
+
+
+def content_roots(row):
+    """Where a live torrent row says its files are (`RootIndex`), posix spelled."""
+    save = str(row.get('save_path') or '').replace('\\', '/').rstrip('/')
+    content = str(row.get('content_path') or '').replace('\\', '/').rstrip('/')
+    name = str(row.get('name') or '')
+    out = []
+    if save and name:
+        out.append(f'{save}/{name}')
+    if content and content != save and content not in out:
+        out.append(content)
+    return out
+
+
+def near_torrents(rows, index, members, paths, since):
+    """The live torrents that could hold a file of this title, for the ownership
+    check: its own, any whose content is at, under or above a member's content or
+    files or a library file (`paths`, as the client spells them), and every one
+    added since the last scan (`since`, epoch seconds).
+
+    The scan read every other torrent's file list and put what shares a path or
+    an inode in the group already (P4), so a torrent it knew needs asking again
+    only where it's since been moved onto these files. Trumped's size rule isn't
+    used: a season of singles would take in every episode that size.
+    """
+    out = {}
+    for r in members:
+        out[r['reg']] = r
+        for root in content_roots(r) + list(r.get('paths') or ()):
+            for hit in index.near(root):
+                out[hit['reg']] = hit
+    for p in paths:
+        for hit in index.near(p):
+            out[hit['reg']] = hit
+    for r in rows:
+        added = r.get('added_on')
+        if not isinstance(added, (int, float)) or added >= since:
+            out[r['reg']] = r
+    return list(out.values())
+
+
+DAY_SECS = 86400
+
+
+def seed_time_owed(members, tracker_of, rules):
+    """The first torrent short of its tracker's minimum, as `(tracker, days
+    seeded or None, days asked)`, or None. A seed time the client didn't give
+    is owed, not met (P1)."""
+    for r in members:
+        tracker = tracker_of.get(r['reg']) or ''
+        need = (rules.get(tracker) or {}).get('min_seed_days') or 0
+        if need <= 0:
+            continue
+        got = r.get('seeding_time')
+        if not isinstance(got, (int, float)) or isinstance(got, bool):
+            return tracker, None, need
+        if got < need * DAY_SECS:
+            return tracker, int(got // DAY_SECS), need
+    return None
+
+
+def delete_space(library, torrents):
+    """What deleting a title's library files and its torrents' files frees (P20).
+
+    `library` is `[(path, stat or None, binned)]` and `torrents` `[(path, stat
+    or None)]`, paths as auditorr sees them. An inode goes when every link to
+    it is one of these. Returns `{now, later, held, extra, files}`: bytes gone at
+    once, bytes an arr's recycling bin keeps until it's emptied, bytes another
+    link keeps, the part of it no library file holds, and `files`, `[{size,
+    paths, bin, held}]`, one per inode, to measure what went afterwards. A path
+    that can't be stat'ed adds nothing: a torrent's skipped file isn't on disk.
+    """
+    inodes = {}
+    for source, rows in (('library', library), ('torrent', torrents)):
+        for row in rows:
+            path, st = row[0], row[1]
+            if st is None or not st.st_ino:
+                continue
+            f = inodes.setdefault((st.st_dev, st.st_ino), {
+                'size': st.st_size, 'links': st.st_nlink, 'paths': set(), 'bin': False,
+                'library': False})
+            f['paths'].add(path)
+            if source == 'library':
+                f['library'] = True
+                f['bin'] = f['bin'] or bool(row[2])
+    out = {'now': 0, 'later': 0, 'held': 0, 'extra': 0, 'files': []}
+    for f in inodes.values():
+        held = f['links'] > len(f['paths'])
+        key = 'held' if held else 'later' if f['bin'] else 'now'
+        out[key] += f['size']
+        if not held and not f['library']:
+            out['extra'] += f['size']
+        out['files'].append({'size': f['size'], 'paths': sorted(f['paths']),
+                             'bin': f['bin'], 'held': held})
+    return out
+
+
+def space_freed(files, exists):
+    """`(now, later)` bytes actually freed: an inode whose every path is gone.
+    `exists(path)` is True while it's there, or when it can't be told."""
+    now = later = 0
+    for f in files:
+        if f['held'] or any(exists(p) for p in f['paths']):
+            continue
+        if f['bin']:
+            later += f['size']
+        else:
+            now += f['size']
+    return now, later
+
+
+def history_rows(records, running_ids):
+    """The pruned records as the page shows them: without what only a re-grab
+    reads, and one a restart cut off said so."""
+    out = []
+    for r in records or ():
+        row = {k: v for k, v in r.items() if k != 'restore'}
+        if row.get('status') == 'running' and row.get('op') not in running_ids:
+            row['status'] = 'interrupted'
+        row.pop('op', None)
+        out.append(row)
     return out

@@ -14,6 +14,8 @@ import unittest
 from datetime import date
 from pathlib import Path
 
+import prune
+
 RULES = os.path.join(os.path.dirname(os.path.dirname(__file__)),
                      'frontend', 'src', 'components', 'workflows', 'pruneRules.js')
 GB = 1024 ** 3
@@ -106,8 +108,15 @@ SEASON_CASES = [
     # A season's plays with no episode number can't say what came back.
     season(35, 1, plays=[(_day(date(2024, 12, 20)), 100, None), (_day(date(2025, 12, 22)), 100, None)]),
 ]
+# P18: what an ignore entry covers, asked of both languages: the page leaves a
+# title off its list by one, and a delete refuses it by the other.
+_MOVIE, _S1, _S2 = ['r', 'radarr', 1, None], ['s', 'sonarr', 4, 1], ['s', 'sonarr', 4, 2]
+_SHOW, _SPECIALS = ['s', 'sonarr', 4, None], ['s', 'sonarr', 4, 0]
+IGNORE_UNITS = [_MOVIE, _S1, _S2, _SHOW, _SPECIALS, ['s', 'sonarr', 5, 1], ['s4k', 'sonarr', 4, 1],
+                ['r', 'radarr', 4, None], ['s', 'radarr', 4, None]]
+IGNORE_CASES = [(e, u) for e in IGNORE_UNITS for u in IGNORE_UNITS]
 PAYLOAD = {
-    'today': TODAY, 'units': UNITS, 'groups': GROUPS,
+    'today': TODAY, 'units': UNITS, 'groups': GROUPS, 'ignore_cases': IGNORE_CASES,
     'torrents': {'ok': True},
     'uploads': {'first_day': '2026-11-01', 'windows': [7, 30, 90, 180, 365]},
     'trackers': ['a.example', 'h.example', 'u.example'],
@@ -174,7 +183,39 @@ const p16 = {
                            classes: { shelf: 'never', done: 'bogus', kept: 'high', unknown: 'high' } }),
   normOld: R.normalizePrefs({ version: 1, preset: 'space', newDays: 30 }),
 }
+// P18, P19: titles ignored, deleted since the scan, and what a selection holds.
+const p18 = (() => {
+  const unit = i => R.unitId(payload.units[i])
+  const ignored = [{ id: 'film', at: '2026-12-01', units: [unit(9)], title: 'Film 9', sub: '2009' },
+                   { id: 'show', at: '2026-12-02', units: [['sonarr', 'sonarr', 14, null]], title: 'Show 14', sub: 'Whole show' },
+                   { id: 'left', at: '2026-12-03', units: [['radarr', 'radarr', 999, null]], title: 'Gone Film', sub: '' }]
+  const all = R.buildGroups({ ...payload, ignored, gone: [unit(10), unit(16)] }, prefs)
+  const pile = (gs, id) => gs.find(g => g.id === id)?.pile ?? null
+  const rows = R.ignoredRows(ignored, all)
+  const keys = R.buildGroups({ ...payload, units: [...payload.units].reverse(),
+    groups: payload.groups.map(g => ({ ...g, units: g.units.map(i => payload.units.length - 1 - i) })) }, prefs).map(g => g.key)
+  // Seasons 1 and 2 of two shows, a protected title, an unknown one, an ignored
+  // entry and a deleted one, with a key no row on screen has.
+  const listed = all.filter(g => g.pile !== 'ignored')
+  const sel = new Set([listed.find(g => g.id === 10).key, listed.find(g => g.id === 1).key, listed.find(g => g.id === 0).key,
+    listed.find(g => g.id === 6).key, 'g:[\"nowhere\"]', 'i:film', 'd:old'])
+  const got = R.selectionOf(sel, listed.filter(g => g.id !== 1), rows, [{ id: 'old' }, { id: 'other' }])
+  return {
+    piles: [pile(all, 8), pile(all, 13), pile(all, 9), pile(all, 14), pile(all, 10)],
+    rows: rows.map(r => [r.id, r.titles, r.freed / 1024 ** 3]),
+    tally: [R.classTally(groups).classes.done.n, R.classTally(all).classes.done.n],
+    sameKeys: JSON.stringify(keys) === JSON.stringify(groups.map(g => g.key)), unique: new Set(keys).size === keys.length,
+    entries: R.ignoreEntries([groups.find(g => g.id === 13), groups.find(g => g.id === 8)]),
+    merged: R.ignoreEntries([{ title: 'One', sub: '', others: ['Two', 'Three'], unitIds: [unit(1), unit(2)] }]),
+    shows: R.showEntries([groups.find(g => g.id === 13), groups.find(g => g.id === 6), groups.find(g => g.id === 8)]),
+    sel: { titles: got.titles.map(g => g.id), candidates: got.candidates.map(g => g.id), blocked: got.blocked,
+      freed: got.freed / 1024 ** 3, shows: got.shows.map(s => s.title), ignored: got.ignored.map(e => e.id), pruned: got.pruned.map(r => r.id) },
+    covers: payload.ignore_cases.map(([e, u]) => !!R.ignoredBy([{ units: [e] }], [u])),
+    pack: [R.ignoredBy(ignored, [unit(3), unit(9)])?.id, R.ignoredBy(ignored, [unit(3)]), R.ignoredBy(undefined, [unit(3)])],
+  }
+})()
 console.log(JSON.stringify({
+  p18,
   p16,
   classes: payload.units.map(u => R.classifyUnit(u, ctx)),
   groups: groups.map(strip),
@@ -601,6 +642,47 @@ class PruneRulesTests(unittest.TestCase):
         self.assertTrue(pack.startswith('S02: Every episode finished, last played in July 2025. Its newest file was added in November 2025.'), pack)
         self.assertEqual(shelf, "Nobody's played it since it was added in November 2025. It isn't seeding.")
         self.assertIn("when it was added isn't known", undated)
+
+    def test_an_ignored_title_is_in_no_pile_and_one_deleted_since_the_scan_is_gone(self):
+        film, show, deleted, pack, other = self.got['p18']['piles']
+        self.assertEqual((film, show), ('ignored', 'ignored'))
+        self.assertIsNone(deleted)
+        self.assertIsNone(pack, 'a group goes whole, so one deleted season takes its row')
+        self.assertEqual(other, 'candidate')
+
+    def test_an_ignored_title_still_counts_in_its_class(self):
+        # Film 9, Show 14 season 1 and Show 16 season 1. The last was deleted;
+        # the other two are only ignored.
+        self.assertEqual(self.got['p18']['tally'], [3, 2])
+
+    def test_the_ignored_list_is_newest_first_and_says_what_each_holds_back(self):
+        self.assertEqual(self.got['p18']['rows'], [['left', 0, 0], ['show', 1, 10], ['film', 1, 42]])
+
+    def test_both_languages_cover_the_same_titles(self):
+        self.assertEqual(self.got['p18']['covers'],
+                         [prune.ignored_by([{'units': [e]}], [u]) is not None for e, u in IGNORE_CASES])
+        self.assertEqual(self.got['p18']['pack'], ['film', None, None])
+
+    def test_what_ignoring_posts_is_what_the_server_reads(self):
+        pack, film = self.got['p18']['entries']
+        self.assertEqual(pack, {'units': [['sonarr', 'sonarr', 14, 1], ['sonarr', 'sonarr', 14, 2]],
+                                'title': 'Show 14', 'sub': 'S01–S02'})
+        self.assertEqual(film['units'], [['radarr', 'radarr', 9, None]])
+        self.assertEqual(self.got['p18']['merged'][0]['title'], 'One and 2 more')
+        self.assertEqual(self.got['p18']['shows'], [
+            {'units': [['sonarr', 'sonarr', 14, None]], 'title': 'Show 14', 'sub': 'Whole show'},
+            {'units': [['sonarr', 'sonarr', 7, None]], 'title': 'Show 7', 'sub': 'Whole show'}])
+        for e in self.got['p18']['entries'] + self.got['p18']['shows']:
+            self.assertEqual(prune.clean_units(e['units']), e['units'])
+
+    def test_a_selection_is_the_rows_on_screen_and_deletes_only_candidates(self):
+        self.assertEqual(self.got['p18']['sel'], {
+            'titles': [0, 6, 10], 'candidates': [10], 'blocked': 2, 'freed': 20,
+            'shows': ['Show 7'], 'ignored': ['film'], 'pruned': ['old']})
+
+    def test_a_row_keeps_its_key_whatever_order_the_scan_lists_it_in(self):
+        self.assertTrue(self.got['p18']['sameKeys'])
+        self.assertTrue(self.got['p18']['unique'])
 
     def test_times_in_words(self):
         self.assertEqual(self.got['p17']['when'], ['today', '1 day ago', '50 days ago', 'in November 2025'])

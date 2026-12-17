@@ -193,6 +193,26 @@ def plays(cfg, progress=None, plex_progress=None):
             'plex_only': len(added), 'plex_unmatched': unmatched}
 
 
+def in_use(cfg, since):
+    """What's being played now, and what's been watched since `since`, as
+    `{'playing': keys, 'watched': keys}` (PRUNE P20).
+
+    A key is `('m', movie key)`, `('s', show key, season)`, or `('s', show key,
+    None)` for an episode that doesn't say its season, which stands for the
+    whole show. Anyone's counts, picked or not: deleting a file someone is
+    watching stops them. Plex alone is asked, since every play is one of its
+    sessions and every finished view is in its history. Raises `WatchError`
+    when it can't be asked, and then nothing is deleted.
+    """
+    def key(p):
+        if p['kind'] == 'movie':
+            return ('m', p['key'])
+        season = p.get('season')
+        return ('s', p['show'], season if isinstance(season, int) else None)
+    return {'playing': {key(p) for p in _plex.now_playing(cfg)},
+            'watched': {key(p) for p in _plex.history(cfg, since=since)}}
+
+
 def library(cfg, progress=None, folders_progress=None):
     """`{'movies': [...], 'shows': [...]}` from every movie and show section.
 

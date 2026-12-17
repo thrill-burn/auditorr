@@ -4,7 +4,7 @@ The report was that Backfill's *Must also be seeding on* picker listed Usenet
 indexers. Behind the picker, nothing filtered the releases either. With
 *Download from: All*, the default, a Usenet release could top a Backfill run and
 be grabbed, which produces no seed and still earned a Rounds point. Trumped's
-step 4 read the same search, and a scene release carries the same name on Usenet
+step 3 read the same search, and a scene release carries the same name on Usenet
 (its test is in `test_trump_resolution.py`, beside the fixture it needs).
 
 Both arrs' `ReleaseResource` and `IndexerResource` carry `Protocol`, serialized

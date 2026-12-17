@@ -3,8 +3,8 @@
 //
 // The server sends facts (each unit's bytes, Plex plays, each group's torrents
 // and their upload in each window) and never a score: the page classifies and
-// ranks here, so a weight moved re-ranks at once. Execute (phase 3) never reads
-// a score; it re-verifies the facts.
+// ranks here, so a weight moved re-ranks at once. A delete never reads a score:
+// the server reads every side again and goes by the facts (P20).
 //
 // **Protections first, weights second.** A group is a candidate only when every
 // unit in it is, and nothing gates it. "Couldn't ask" is never "never watched"
@@ -528,10 +528,75 @@ export function groupTitle(units) {
   return { title: titles[0], sub: '', others: titles.slice(1) }
 }
 
+// ── Ignored and deleted titles (P18, P19) ────────────────────────────────────
+//
+// What the user has ignored is kept on the server, as entries of units: a row's
+// own, or a whole show (a season of null), which covers the seasons it doesn't
+// have yet. `prune.covers` and `prune.ignored_by` are the same rule, since a
+// delete refuses an ignored title too; the tests hold the two together.
+
+// `[connection id, service, arr id, season]`, as the server names a unit.
+export const unitId = u => [u.connection_id, u.service, u.arr_id, u.season ?? null]
+
+const covers = (entryUnits, [conn, service, arr, season]) => (entryUnits || []).some(e =>
+  e[0] === conn && e[1] === service && e[2] === arr && (e[3] === season || (service === 'sonarr' && e[3] == null)))
+
+// The first entry naming any of a group's units, or null: a group goes whole,
+// so one ignored season takes the pack it's in off the list.
+export const ignoredBy = (entries, ids) =>
+  (entries || []).find(e => ids.some(id => covers(e.units, id))) || null
+
+// What ignoring these groups posts, one entry each.
+export const ignoreEntries = groups => groups.map(g => ({
+  units: g.unitIds, title: g.others.length ? `${g.title} and ${g.others.length} more` : g.title, sub: g.sub,
+}))
+
+// And ignoring every season of the shows among them, the ones to come too.
+export function showEntries(groups) {
+  const out = new Map()
+  for (const g of groups) {
+    for (const u of g.units) {
+      if (u.service === 'sonarr' && !out.has(seriesKey(u))) {
+        out.set(seriesKey(u), { units: [[u.connection_id, u.service, u.arr_id, null]], title: unitTitle(u), sub: 'Whole show' })
+      }
+    }
+  }
+  return [...out.values()]
+}
+
+// The ignored entries as the page lists them, newest first, each with what the
+// titles it keeps off the list would free. One whose title has left the library
+// is listed with nothing, so it can still be put back.
+export function ignoredRows(entries, groups) {
+  const off = groups.filter(g => g.pile === 'ignored')
+  return [...(entries || [])].reverse().map(e => {
+    const mine = off.filter(g => g.unitIds.some(id => covers(e.units, id)))
+    return { ...e, titles: mine.length, freed: mine.reduce((s, g) => s + g.freed, 0) }
+  })
+}
+
+// What a selection holds, read only from the rows on screen: an action never
+// touches one it doesn't show (#28). Keys are `g:`, `i:` and `d:` for a title,
+// an ignored entry and a deleted title. `blocked` titles can be ignored, not
+// deleted: they're protected, or Plex can't place them.
+export function selectionOf(selected, groups, ignored, pruned) {
+  const titles = groups.filter(g => selected.has(g.key))
+  const candidates = titles.filter(g => g.pile === 'candidate')
+  return {
+    titles, candidates, blocked: titles.length - candidates.length,
+    freed: candidates.reduce((s, g) => s + g.freed, 0),
+    shows: showEntries(titles),
+    ignored: ignored.filter(e => selected.has(`i:${e.id}`)),
+    pruned: pruned.filter(r => selected.has(`d:${r.id}`)),
+  }
+}
+
 // ── Groups ───────────────────────────────────────────────────────────────────
 
 // Every group with its piles, reasons and score. `data` is the page's payload,
 // `filter` the upload filter (whose upload counts; `show` is `filterGroups`').
+// A title deleted since the last scan (`data.gone`) is left out: the scan's
+// facts still hold it.
 export function buildGroups(data, prefs, filter) {
   const today = data.today
   const units = data.units || []
@@ -545,9 +610,12 @@ export function buildGroups(data, prefs, filter) {
   const windowStart = today - prefs.window
   const since = uploadSince(data, prefs.window)
   const span = Math.max(1, today - (since ?? windowStart))
+  const goneUnits = new Set((data.gone || []).map(u => JSON.stringify(u)))
 
   const out = (data.groups || []).map((g, id) => {
     const us = g.units.map(i => ({ ...units[i], idx: i, c: classes[i] }))
+    const unitIds = us.map(unitId)
+    if (goneUnits.size && unitIds.some(u => goneUnits.has(JSON.stringify(u)))) return null
     const bytes = us.reduce((s, u) => s + (u.bytes || 0), 0)
     const held = us.reduce((s, u) => s + (u.held || 0), 0)
     const copies = us.reduce((s, u) => s + (u.copies || 0), 0)
@@ -582,7 +650,8 @@ export function buildGroups(data, prefs, filter) {
     const files = us.reduce((s, u) => s + (u.files || 0), 0)
     const unknown = us.some(u => u.c.cls === 'unknown')
     const guarded = us.filter(u => pileOf(prefs, u.c.cls) === 'protected')
-    const pile = unknown ? 'unknown' : guarded.length || reasons.length ? 'protected' : 'candidate'
+    const pile = ignoredBy(data.ignored, unitIds) ? 'ignored'
+      : unknown ? 'unknown' : guarded.length || reasons.length ? 'protected' : 'candidate'
     // Held back only by a gate: the row names the gate, since its watch class
     // (Done, Shelf) is a candidate's.
     const gate = pile === 'protected' && !guarded.length ? reasons[0].kind : null
@@ -590,7 +659,8 @@ export function buildGroups(data, prefs, filter) {
     const seeders = counted.map(r => r.seeders).filter(isInt)
     const seedTimes = counted.map(r => r.seeding_time).filter(isInt)
     return {
-      id, units: us, ...groupTitle(us), bytes, held, copies, freed, extra: g.extra || 0,
+      id, key: `g:${JSON.stringify(unitIds[0])}`, unitIds,
+      units: us, ...groupTitle(us), bytes, held, copies, freed, extra: g.extra || 0,
       regs, live: live.length, gone: regs.filter(r => r.gone).length,
       trackers: [...new Set(live.map(r => r.tracker).filter(Boolean))],
       // Trackers it seeds on that the pick leaves out, and whether it seeds on
@@ -612,7 +682,7 @@ export function buildGroups(data, prefs, filter) {
       cls: groupClass(us, pile, prefs),
       score: null, keep: null,
     }
-  })
+  }).filter(Boolean)
   scoreCandidates(out.filter(g => g.pile === 'candidate'), prefs, today)
   return out
 }
