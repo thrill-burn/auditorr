@@ -4,7 +4,7 @@ import { formatBytes } from '../../utils'
 import {
   WorkflowPage, WorkflowHeader, EmptyState, WorkflowError, WorkflowWarning, Segmented, Button,
   StatBox, Dot, ITEM_TITLE, SectionHeading, Disclosure, Spinner, SpinKeyframes, useAuditComplete, tint,
-  Checkbox, ActionBar,
+  Checkbox, ActionBar, RadioMark,
 } from './shared'
 import { RangeFilter, usePruneSelection } from './ListFilters'
 import { DeleteDialog, IgnoredList, PrunedList, usePruneOp } from './PruneDelete'
@@ -528,23 +528,26 @@ function RankOptions(props) {
 // ── Leaving Soon (P21) ───────────────────────────────────────────────────────
 //
 // The top candidates, as ranked and filtered on screen, in a collection in Plex
-// that everyone sees on Home: one per library, since a Plex collection is. It
-// changes only when Update is pressed, so the row says how it compares with the
-// ranking now, which can move with every weight.
+// that everyone sees on Home: one per library, since a Plex collection is. A
+// card of its own under the ranking (amendment 2, the user's pick from four
+// looks): inside the ranking card, its size track read as one more filter on
+// the list. One pick, Off or how many, and picking is the whole action: Off
+// takes it out of Plex, a size puts that many in. Plex changes only then, or
+// on Update, which is offered once the ranking has moved away from what the
+// collection holds.
 
-const SIZE_OPTIONS = LEAVING_SIZES.map(n => ({ value: n, label: `Top ${n}` }))
+const CARD = { background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 'var(--rl)', boxShadow: 'var(--elev-1)' }
+const PROSE = { fontSize: 'var(--font-base)', color: 'var(--text-dim)', lineHeight: 1.5 }
+const PICKS = [{ value: 0, label: 'Off' }, ...LEAVING_SIZES.map(n => ({ value: n, label: `Top ${n}` }))]
 
-function leavingLines(state, diff, size, filtered, today) {
+// What it holds, while it's in Plex.
+function leavingLines(state, diff, size, today) {
   const cols = Object.values(state?.collections || {})
   const titles = state?.titles || []
-  if (!cols.length) {
-    return [`Puts the top ${size} candidates, as ranked${filtered ? ' and filtered' : ''} here, in a Leaving Soon collection in Plex `
-      + "on everyone's Home, so the people who watch can see what may go. Nothing in Plex changes until you press it."]
-  }
   const inPlex = titles.filter(t => t.found !== false).length
   const libs = cols.length > 1 ? ` across ${cols.length} libraries` : ''
   const when = state.updated_at ? `, updated ${dayText(isoDay(state.updated_at.slice(0, 10)), today)}` : ''
-  const lines = [`${plural(inPlex, 'title')} in Leaving Soon${libs}${when}.`]
+  const lines = [`${plural(inPlex, 'title')} in it${libs}${when}.`]
   const moved = [
     diff.left > 0 && `${plural(diff.left, 'title')} in it ${diff.left === 1 ? "isn't" : "aren't"} in the top ${size} now`,
     diff.fresh > 0 && `${plural(diff.fresh, 'title')} in the top ${size} ${diff.fresh === 1 ? "isn't" : "aren't"} in it`,
@@ -559,23 +562,58 @@ function leavingLines(state, diff, size, filtered, today) {
   return lines
 }
 
-function LeavingSoon({ state, diff, size, setSize, filtered, today, canUpdate, busy, onUpdate, onClear }) {
-  const inPlex = Object.keys(state?.collections || {}).length > 0
-  const lines = leavingLines(state, diff, size, filtered, today)
+function LeaveRadio({ on, onPick, disabled, title, children }) {
+  const pick = () => { if (!disabled && !on) onPick() }
   return (
-    <div data-prune-leaving-row style={{ borderTop: '1px solid var(--border)', paddingTop: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
-      <Row label="Leaving Soon">
-        <Segmented size="lg" label="How many candidates go in Leaving Soon" value={size} options={SIZE_OPTIONS}
-          onChange={setSize} />
-        <Button onClick={onUpdate} disabled={busy || !canUpdate}
-          title={canUpdate ? undefined : 'No candidate to put in it'}>
-          {busy ? 'Updating…' : inPlex ? 'Update in Plex' : 'Put in Plex'}
-        </Button>
-        {inPlex && <Button variant="ghost" onClick={onClear} disabled={busy}>Take out of Plex</Button>}
-      </Row>
-      <div data-prune-leaving style={{ ...CAPTION, paddingLeft: LABEL_W + 12, display: 'flex', flexDirection: 'column', gap: 2 }}>
-        {lines.map(l => <span key={l}>{l}</span>)}
+    <div role="radio" aria-checked={on} aria-disabled={disabled || undefined} tabIndex={disabled ? -1 : 0} title={title}
+      onClick={pick} onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick() } }}
+      style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: disabled || on ? 'default' : 'pointer', opacity: disabled && !on ? 0.5 : 1 }}>
+      <RadioMark on={on} color={ACCENT} />
+      <span style={{ fontSize: 'var(--font-base)', color: 'var(--text)', fontWeight: on ? 600 : 400 }}>{children}</span>
+    </div>
+  )
+}
+
+// `pending` is where a press is taking it while it's on its way: 0 out of
+// Plex, else how many. A size needs a candidate to put in (`canUpdate`): one
+// picked with none would post an empty list, which takes it out.
+function LeavingSoon({ state, diff, size, filtered, today, canUpdate, busy, pending, onPick, onUpdate }) {
+  const inPlex = Object.keys(state?.collections || {}).length > 0
+  const at = busy ? pending : (inPlex ? size : 0)
+  const moved = inPlex && diff.left + diff.fresh + diff.gone > 0
+  const lines = inPlex ? leavingLines(state, diff, size, today) : []
+  return (
+    <div data-prune-leaving-row style={{ ...CARD, padding: '14px 18px', display: 'flex', flexDirection: 'column', gap: 10 }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+        <div style={{ fontSize: 'var(--font-md)', fontWeight: 700, color: 'var(--text)' }}>Leaving Soon in Plex</div>
+        <div style={PROSE}>
+          A collection of the top candidates, as ranked{filtered ? ' and filtered' : ''} here, on everyone's Plex Home, so the people who watch can see what may go.
+        </div>
       </div>
+      <div role="radiogroup" aria-label="Leaving Soon in Plex" style={{ display: 'flex', flexWrap: 'wrap', gap: '6px 18px' }}>
+        {PICKS.map(o => (
+          <LeaveRadio key={o.value} on={at === o.value} onPick={() => onPick(o.value)}
+            disabled={busy || (o.value > 0 && !canUpdate)} title={o.value > 0 && !canUpdate ? 'No candidate to put in it' : undefined}>
+            {o.label}
+          </LeaveRadio>
+        ))}
+      </div>
+      {(lines.length > 0 || busy) && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+          {lines.length > 0 && (
+            <div data-prune-leaving style={{ ...CAPTION, display: 'flex', flexDirection: 'column', gap: 2 }}>
+              {lines.map(l => <span key={l}>{l}</span>)}
+            </div>
+          )}
+          {busy ? (
+            <span style={{ ...CAPTION, display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+              <Spinner /> {pending ? (inPlex ? 'Updating Plex…' : `Putting the top ${pending} in Plex…`) : 'Taking it out of Plex…'}
+            </span>
+          ) : moved && (
+            <div><Button size="sm" onClick={onUpdate} disabled={!canUpdate}>Update in Plex</Button></div>
+          )}
+        </div>
+      )}
     </div>
   )
 }
@@ -595,9 +633,10 @@ export default function Prune({ onNavigate }) {
   const [aside, setAside] = useState({})        // which of Ignored and Deleted are open
   const [busy, setBusy] = useState(false)
   // Leaving Soon: how many go in, picked here (else the last update's), and
-  // whether an update is on its way.
+  // where a press is taking it while it's on its way (0 out of Plex, else how
+  // many), null when nothing is.
   const [leaveSize, setLeaveSize] = useState(null)
-  const [leaving, setLeaving] = useState(false)
+  const [leaving, setLeaving] = useState(null)
   // A delete: the titles its dialog was opened on, then the operation, which
   // goes on when the dialog is closed or the page is left.
   const [deleting, setDeleting] = useState(null)
@@ -686,15 +725,18 @@ export default function Prune({ onNavigate }) {
 
   // ── Ignoring, and bringing one back ──
   // The row leaving one list for the other is the answer, so a toast says only
-  // what that can't: where the first one went, and that a show took every season.
+  // what that can't: where the first one went, that a show took every season,
+  // and what left Plex's Leaving Soon (amendment 3), which the page can't show.
   // One on every press covered the bar's buttons while the next was picked.
   const ignore = async (body, said) => {
     setBusy(true)
     try {
       const r = await api.pruneIgnore(body)
-      setData(d => ({ ...d, ignored: r.ignored }))
+      setData(d => ({ ...d, ignored: r.ignored, ...('leaving' in r ? { leaving: r.leaving } : null) }))
       setSelected(new Set())
-      if (said) toast(said, 'success')
+      const out = r.leaving_out ? `${plural(r.leaving_out, 'title')} taken out of Leaving Soon in Plex.` : null
+      if (said || out) toast([said, out].filter(Boolean).join(' '), 'success')
+      if (r.leaving_note) toast(r.leaving_note, 'warning', 10000)
     } catch (e) {
       toast(e.message, 'error')
     }
@@ -730,12 +772,15 @@ export default function Prune({ onNavigate }) {
 
   // ── Leaving Soon ──
   // The list this page was built from goes with it, as a delete's check sends
-  // it: one the server no longer holds is read again, and Update pressed again.
-  const updateLeaving = async clear => {
-    setLeaving(true)
+  // it: one the server no longer holds is read again, and the pick made again.
+  const pickLeaving = async n => {
+    const clear = !n
+    setLeaving(n)
     try {
       const r = await api.pruneLeaving(clear ? { titles: [] }
-        : { generated_at: data.generated_at, size: leaveN, titles: leavingTitles(ranked, leaveN) })
+        : { generated_at: data.generated_at, size: n, titles: leavingTitles(ranked, n) })
+      // Only once Plex has it: a pick that failed leaves the radio on what Plex holds.
+      if (!clear) setLeaveSize(n)
       setData(d => ({ ...d, leaving: r.leaving }))
       const held = (r.leaving?.titles || []).filter(t => t.found !== false).length
       const said = clear ? 'Leaving Soon is out of Plex.'
@@ -743,11 +788,16 @@ export default function Prune({ onNavigate }) {
       toast(said, r.leaving?.problems?.length || r.skipped ? 'warning' : 'success')
       if (r.leaving?.problems?.length) toast(r.leaving.problems.join(' '), 'warning', 10000)
     } catch (e) {
-      toast(e.code === 'stale' ? "The list changed since it was built, so it's being read again. Press Update once it's back." : e.message,
+      toast(e.code === 'stale' ? "The list changed since it was built, so it's being read again. Pick again once it's back." : e.message,
         e.code === 'stale' ? 'warning' : 'error', 10000)
       if (e.code === 'stale') load(false)
     }
-    setLeaving(false)
+    setLeaving(null)
+  }
+  const leaveProps = data && {
+    state: data.leaving, diff: leaveDiff, size: leaveN, filtered: isFiltered(use.filter), today: data.today,
+    canUpdate: ranked.length > 0 && !!data.watch?.ok, busy: leaving != null, pending: leaving,
+    onPick: pickLeaving, onUpdate: () => pickLeaving(leaveN),
   }
 
   // ── Deleting ──
@@ -915,10 +965,8 @@ export default function Prune({ onNavigate }) {
                 <Button size="sm" variant="ghost" onClick={() => setFilter(withoutFilters(filter))}>Clear filters</Button>
               </div>
             )}
-            <LeavingSoon state={data.leaving} diff={leaveDiff} size={leaveN} setSize={setLeaveSize}
-              filtered={filtered} today={today} canUpdate={ranked.length > 0 && !!w?.ok} busy={leaving}
-              onUpdate={() => updateLeaving(false)} onClear={() => updateLeaving(true)} />
           </div>
+          <LeavingSoon {...leaveProps} />
 
           {(ignored.length > 0 || pruned.length > 0) && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>

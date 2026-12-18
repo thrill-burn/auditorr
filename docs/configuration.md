@@ -193,7 +193,7 @@ that.
 | Setting | Meaning |
 | --- | --- |
 | **Plex URL** | e.g. `http://192.168.1.10:32400`. |
-| **Plex Token** | Plex's `X-Plex-Token`. Plex's support article *Finding an authentication token* shows where it is. Use the server owner's: Prune only reads with it, except for [Leaving Soon](workflows.md#leaving-soon-in-plex), which makes and changes its own collections when you press its button. |
+| **Plex Token** | Plex's `X-Plex-Token`. Plex's support article *Finding an authentication token* shows where it is. Use the server owner's: Prune only reads with it, except for [Leaving Soon](workflows.md#leaving-soon-in-plex), which makes and changes its own collections when you pick how many on Prune. |
 | **Plex Media Path** | Your library folder as Plex sees it, if it differs from auditorr's (Plex in its own container, say). |
 | **Auditorr Media Path** | The same folder inside auditorr. Blank means the Media Path. |
 | **Tautulli URL / API Key** | Optional. Without Tautulli, plays come from Plex's own history alone, which records finished plays only, so *Abandoned* and *In progress* can't be told apart from never played. With it, Prune reads both, and needs both to answer. The key is under Settings → Web Interface in Tautulli. |

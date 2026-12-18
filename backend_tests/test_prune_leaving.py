@@ -212,6 +212,7 @@ def _ctx():
 def plex():
     fake = FakePlex()
     db_set_meta(prune.IGNORED_KEY, [])
+    db_set_meta(prune.HISTORY_KEY, [])     # another file's deletes would read as deleted here
     db_set_meta(prune.LEAVING_KEY, None)
     db_set_meta('audit_generation', {'id': '2020-01-01T00:05:00', 'started': '2020-01-01T00:00:00'})
     app._prune_job['job'] = {
@@ -259,6 +260,8 @@ def test_one_collection_per_library_described_and_on_home(plex):
         assert (c['title'], c['summary'], c['pinned']) == ('Leaving Soon', prune.LEAVING_SUMMARY, True)
     state = got['leaving']
     assert [t['units'] for t in state['titles']] == [[MOVIE], [S1, S2], [LONE]]
+    assert [t['plex'] for t in state['titles']] == [[['1', '100']], [['2', '201'], ['2', '202']], [['1', '110']]], \
+        'what each title went in as, so a delete takes out exactly that'
     assert all(t['found'] and t['since'] == state['updated_at'] for t in state['titles'])
     assert {s: c['key'] for s, c in state['collections'].items()} == \
         {str(c['section']): k for k, c in plex.ours().items()}
@@ -448,7 +451,197 @@ def test_the_log_names_no_title(plex, caplog):
     assert 'Private' not in text and 'http://plex' not in text and '/library/' not in text
 
 
+# ── A delete takes its title out (P21 amendment 1) ───────────────────────────
+# The delete's own tests (`test_prune_delete.py`) patch these calls; here they
+# meet the fake Plex.
+
+def _keys_of(*idx):
+    return lambda: [_ctx()['keys'][i] for i in idx]
+
+
+def test_a_deleted_title_leaves_its_collection(plex):
+    _post(_title(MOVIE), _title(S1, S2), _title(LONE))
+    plex.calls.clear()
+    assert app._prune_leaving_drop(CFG, [MOVIE], _keys_of(0)) == 'Taken out of Leaving Soon in Plex.'
+    assert _by_section(plex)[1]['items'] == ['110']
+    assert [(m, p) for m, p, _ in plex.writes()] == [('delete', f"/library/collections/{_by_section_key(plex, 1)}/items/100")]
+    state = db_get_meta(prune.LEAVING_KEY)
+    assert [t['units'] for t in state['titles']] == [[S1, S2], [LONE]]
+    assert state['collections']['1']['items'] == 1
+
+
+def test_the_last_title_out_takes_its_collection_with_it(plex):
+    _post(_title(MOVIE), _title(S1, S2))
+    assert app._prune_leaving_drop(CFG, [S1, S2], _keys_of(1, 2)) == 'Taken out of Leaving Soon in Plex.'
+    assert set(_by_section(plex)) == {1}, 'emptied, so gone (the fake drops it as Plex may)'
+    assert set(db_get_meta(prune.LEAVING_KEY)['collections']) == {'1'}
+    assert app._prune_leaving_drop(CFG, [MOVIE], _keys_of(0)) == 'Taken out of Leaving Soon in Plex.'
+    assert plex.ours() == {} and db_get_meta(prune.LEAVING_KEY)['collections'] == {}
+    assert '500' in plex.cols, 'never anyone else\'s'
+
+
+def test_a_row_that_re_formed_is_left_to_the_next_update(plex):
+    _post(_title(S1, S2))
+    plex.calls.clear()
+    assert app._prune_leaving_drop(CFG, [S1], _keys_of(1)) is None
+    assert plex.calls == [] and len(db_get_meta(prune.LEAVING_KEY)['titles']) == 1
+
+
+def test_a_delete_waits_for_an_update_then_leaves_it_to_the_next(plex):
+    _post(_title(MOVIE))
+    assert app._prune_leaving_lock.acquire(blocking=False)
+    try:
+        with patch('app._PRUNE_LEAVING_WAIT', 0.01):
+            said = app._prune_leaving_drop(CFG, [MOVIE], _keys_of(0))
+    finally:
+        app._prune_leaving_lock.release()
+    assert said == "It's still in Leaving Soon in Plex, which was being updated; the next update takes it out."
+    assert _by_section(plex)[1]['items'] == ['100']
+
+
+def test_an_update_skips_a_title_deleted_since_the_list(plex):
+    db_set_meta(prune.HISTORY_KEY, [{'id': 'r', 'deleted_at': '2020-01-01T00:01:00', 'units': [MOVIE]}])
+    try:
+        got = _post(_title(MOVIE), _title(LONE))
+    finally:
+        db_set_meta(prune.HISTORY_KEY, [])
+    assert got['skipped'] == 1 and [t['units'] for t in got['leaving']['titles']] == [[LONE]]
+    assert _by_section(plex)[1]['items'] == ['110']
+
+
+def _by_section_key(fake, section):
+    return next(k for k, c in fake.ours().items() if c['section'] == section)
+
+
+# ── Ignoring takes it out (P21 amendment 3) ──────────────────────────────────
+
+SHOW = ['sonarr-default', 'sonarr', 4, None]       # the whole show, as *Ignore whole show* sends it
+
+
+def _ignore(*units, title='T'):
+    body = {'add': [{'units': us, 'title': title, 'sub': ''} for us in units]}
+    res = app.app.test_client().post('/api/workflows/prune/ignore', json=body)
+    assert res.status_code == 200, res.get_json()
+    return res.get_json()
+
+
+def test_an_ignored_title_leaves_its_collection(plex):
+    _post(_title(MOVIE), _title(S1, S2), _title(LONE))
+    plex.calls.clear()
+    got = _ignore([MOVIE])
+    assert [e['units'] for e in got['ignored']] == [[MOVIE]]
+    assert (got['leaving_out'], got['leaving_note']) == (1, None)
+    assert _by_section(plex)[1]['items'] == ['110']
+    assert [(m, p) for m, p, _ in plex.writes()] == \
+        [('delete', f"/library/collections/{_by_section_key(plex, 1)}/items/100")], 'nothing else changes'
+    assert [t['units'] for t in got['leaving']['titles']] == [[S1, S2], [LONE]]
+    assert got['leaving'] == db_get_meta(prune.LEAVING_KEY), 'the page gets the stored state'
+
+
+def test_one_ignored_season_takes_its_pack_and_a_show_every_season(plex):
+    _post(_title(MOVIE), _title(S1, S2))
+    got = _ignore([S1])
+    assert got['leaving_out'] == 1 and set(_by_section(plex)) == {1}, \
+        "the pack's row goes whole, and its emptied collection with it"
+    assert set(got['leaving']['collections']) == {'1'}
+    db_set_meta(prune.IGNORED_KEY, [])
+    _post(_title(MOVIE), _title(S1, S2))
+    got = _ignore([SHOW])
+    assert got['leaving_out'] == 1 and set(_by_section(plex)) == {1}
+    assert [t['units'] for t in got['leaving']['titles']] == [[MOVIE]]
+
+
+def test_ignoring_what_is_not_in_it_asks_plex_nothing(plex):
+    _post(_title(MOVIE))
+    plex.calls.clear()
+    got = _ignore([LONE])
+    assert plex.calls == [] and not {'leaving', 'leaving_out', 'leaving_note'} & set(got)
+    res = app.app.test_client().post('/api/workflows/prune/ignore', json={'remove': [got['ignored'][0]['id']]})
+    assert res.status_code == 200 and plex.calls == [], 'putting one back adds nothing to it'
+    _ignore([MOVIE])
+    plex.calls.clear()
+    res = app.app.test_client().post('/api/workflows/prune/ignore',
+                                     json={'remove': [e['id'] for e in db_get_meta(prune.IGNORED_KEY)]})
+    assert res.status_code == 200 and plex.calls == [] and _by_section(plex) == {}
+
+
+def test_plex_down_keeps_the_ignore_and_leaves_it_to_update(plex, caplog):
+    caplog.set_level(logging.INFO)
+    _post(_title(MOVIE), _title(LONE))
+    plex.down = True
+    got = _ignore([MOVIE], title='A Private Film')
+    plex.down = False
+    assert [e['units'] for e in got['ignored']] == [[MOVIE]], 'the ignore is saved whatever Plex says'
+    assert got['leaving_out'] == 0 and 'Update in Plex' in got['leaving_note']
+    assert [t['units'] for t in db_get_meta(prune.LEAVING_KEY)['titles']] == [[MOVIE], [LONE]], \
+        'still listed, so the page shows it moved and offers Update'
+    text = '\n'.join(r.getMessage() for r in caplog.records)
+    assert "weren't taken out of Leaving Soon" in text and 'Private' not in text and 'http://plex' not in text
+    _post(_title(LONE))
+    assert _by_section(plex)[1]['items'] == ['110'], 'Update lets it go'
+
+
+def test_an_ignore_waits_for_an_update_then_leaves_it_to_update(plex):
+    _post(_title(MOVIE))
+    assert app._prune_leaving_lock.acquire(blocking=False)
+    try:
+        with patch('app._PRUNE_LEAVING_WAIT', 0.01):
+            got = _ignore([MOVIE])
+    finally:
+        app._prune_leaving_lock.release()
+    assert got['ignored'] and got['leaving_out'] == 0 and 'being updated' in got['leaving_note']
+    assert _by_section(plex)[1]['items'] == ['100']
+
+
+def test_an_error_never_undoes_an_ignore(plex):
+    _post(_title(MOVIE))
+    with patch('app._prune_leaving_take_out', side_effect=RuntimeError('boom')):
+        got = _ignore([MOVIE])
+    assert 'may still be in Leaving Soon' in got['leaving_note']
+    assert [e['units'] for e in db_get_meta(prune.IGNORED_KEY)] == [[MOVIE]]
+
+
+def test_an_ignored_title_stored_before_its_items_were_kept_is_found_in_plex(plex):
+    _post(_title(MOVIE), _title(LONE))
+    state = db_get_meta(prune.LEAVING_KEY)
+    for t in state['titles']:
+        t.pop('plex')
+    db_set_meta(prune.LEAVING_KEY, state)
+    got = _ignore([MOVIE])
+    assert got['leaving_out'] == 1 and _by_section(plex)[1]['items'] == ['110'], "found by the page job's keys"
+
+
+def test_without_plex_set_up_an_ignore_asks_nothing(plex):
+    _post(_title(MOVIE))
+    plex.calls.clear()
+    with patch('app.db_load_config', side_effect=lambda: {'PLEX_URL': ''}):
+        got = _ignore([MOVIE])
+    assert plex.calls == [] and 'leaving' not in got
+
+
 # ── The rules, alone ─────────────────────────────────────────────────────────
+
+def test_which_stored_titles_a_delete_takes_out():
+    titles = [{'units': [MOVIE]}, {'units': [S1, S2]}, {'units': [LONE]}, {'units': []}]
+    out, kept = prune.leaving_split(titles, [MOVIE, S1])
+    assert out == [{'units': [MOVIE]}]
+    assert kept == [{'units': [S1, S2]}, {'units': [LONE]}, {'units': []}], 'half a row, and an empty one, stay'
+    assert prune.leaving_split(titles, [S2, S1])[0] == [{'units': [S1, S2]}]
+    assert prune.leaving_split(None, [MOVIE]) == ([], [])
+
+
+def test_which_stored_titles_an_ignore_takes_out():
+    titles = [{'units': [MOVIE]}, {'units': [S1, S2]}, {'units': [LONE]}, {'units': []}]
+    entry = lambda *us: {'units': list(us)}     # noqa: E731
+    assert prune.leaving_ignored(titles, [entry(S1)])[0] == [{'units': [S1, S2]}], 'one season takes its pack'
+    assert prune.leaving_ignored(titles, [entry(['sonarr-default', 'sonarr', 4, None])])[0] == [{'units': [S1, S2]}], \
+        'a show takes every season'
+    assert prune.leaving_ignored(titles, [entry(['sonarr-default', 'sonarr', 4, 3])])[0] == [], 'another season, nothing'
+    assert prune.leaving_ignored(titles, [entry(['radarr-other', 'radarr', 9, None])])[0] == [], 'another Radarr, nothing'
+    out, kept = prune.leaving_ignored(titles, [entry(MOVIE), entry(LONE)])
+    assert out == [{'units': [MOVIE]}, {'units': [LONE]}] and kept == [{'units': [S1, S2]}, {'units': []}]
+    assert prune.leaving_ignored(None, [entry(MOVIE)]) == ([], [])
+    assert prune.leaving_ignored(titles, []) == ([], titles)
 
 def test_what_a_title_is_in_plex():
     keys = [[('m', '1'), ('m', '1')], [('s', '7', 2), ('s', '7', None)], [('s', '7', 2), ('s', '7', 1)], []]

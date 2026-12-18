@@ -249,6 +249,7 @@ def world(tmp_path):
     w = World(tmp_path)
     db_set_meta(prune.IGNORED_KEY, [])
     db_set_meta(prune.HISTORY_KEY, [])
+    db_set_meta(prune.LEAVING_KEY, None)
     db_set_meta('audit_generation', {'id': '2020-01-01T00:05:00', 'started': '2020-01-01T00:00:00'})
     app._prune_ops.clear()
     app._prune_job['job'] = {
@@ -504,6 +505,121 @@ def test_a_pack_s_seasons_go_together_and_the_next_season_is_left_alone(world):
     assert world.series[4]['monitored'] and world.series[4]['network'] == 'kept as it was'
     deletes = [e[3] for e in world.events if e[0] == 'delete']
     assert deletes == [{'episodeFileIds': [40, 41]}, {'episodeFileIds': [42, 43]}]
+
+
+# ── Leaving Soon (P21 amendment 1): a deleted title leaves it ────────────────
+# Plex's own answers are `test_prune_leaving.py`'s; here it's patched at the
+# three calls, holding what each collection has.
+
+def _leaving(*titles, items=None):
+    held = items if items is not None else {'901': [k for t in titles for _s, k in t.get('plex') or ()]}
+    db_set_meta(prune.LEAVING_KEY, {
+        'titles': list(titles), 'size': 20, 'updated_at': '2020-01-01T00:00:00', 'problems': [],
+        'collections': {'1': {'key': '901', 'kind': 'movie', 'items': len(held['901']), 'pinned': True}}})
+    return held
+
+
+def _in_leaving(units, *plex, found=True, **extra):
+    return {'units': units, 'title': 'T', 'sub': '', 'since': '2020-01-01T00:00:00', 'found': found,
+            'plex': [list(p) for p in plex], **extra}
+
+
+def _plex_patched(held, fail=None):
+    def remove(cfg, key, item):
+        if fail:
+            raise fail
+        held[key].remove(item)
+    return (patch.object(_plex, 'collection_remove', side_effect=remove),
+            patch.object(_plex, 'collection_items', side_effect=lambda cfg, key: list(held[key])),
+            patch.object(_plex, 'collection_delete'))
+
+
+def test_a_deleted_title_is_taken_out_of_leaving_soon(world):
+    held = _leaving(_in_leaving([MOVIE], ('1', '100')), _in_leaving([LONE], ('1', '110')))
+    rm, items, dl = _plex_patched(held)
+    with rm as rm, items, dl as dl:
+        t = _delete(_plan([MOVIE]))['titles'][0]
+    assert t['status'] == 'done' and t['message'] == 'Taken out of Leaving Soon in Plex.'
+    assert [c.args[1:] for c in rm.call_args_list] == [('901', '100')]
+    assert held == {'901': ['110']} and not dl.called
+    state = db_get_meta(prune.LEAVING_KEY)
+    assert [x['units'] for x in state['titles']] == [[LONE]]
+    assert state['collections']['1']['items'] == 1
+    assert _records()[0]['message'] is None, 'the record keeps no Plex note: it would go stale'
+
+
+def test_the_last_title_out_deletes_its_collection(world):
+    held = _leaving(_in_leaving([MOVIE], ('1', '100')))
+    rm, items, dl = _plex_patched(held)
+    with rm, items, dl as dl:
+        _delete(_plan([MOVIE]))
+    assert [c.args[1:] for c in dl.call_args_list] == [('901',)]
+    assert db_get_meta(prune.LEAVING_KEY)['collections'] == {}
+
+
+def test_a_title_not_in_leaving_soon_asks_plex_nothing(world):
+    held = _leaving(_in_leaving([LONE], ('1', '110')))
+    rm, items, dl = _plex_patched(held)
+    with rm as rm, items as items:
+        t = _delete(_plan([MOVIE]))['titles'][0]
+    assert t['status'] == 'done' and t['message'] is None
+    assert not rm.called and not items.called and held == {'901': ['110']}
+
+
+def test_a_title_plex_never_found_is_only_dropped_from_the_list(world):
+    held = _leaving(_in_leaving([MOVIE], found=False), _in_leaving([LONE], ('1', '110')))
+    rm, items, dl = _plex_patched(held)
+    with rm as rm, items:
+        t = _delete(_plan([MOVIE]))['titles'][0]
+    assert t['message'] is None and not rm.called
+    assert [x['units'] for x in db_get_meta(prune.LEAVING_KEY)['titles']] == [[LONE]]
+
+
+def test_plex_not_answering_never_changes_the_delete(world):
+    held = _leaving(_in_leaving([MOVIE], ('1', '100')))
+    rm, items, dl = _plex_patched(held, fail=_plex.PlexError('Could not reach Plex (ConnectionError)'))
+    with rm, items, dl:
+        t = _delete(_plan([MOVIE]))['titles'][0]
+    assert t['status'] == 'done'
+    assert t['message'] == ("It's still in Leaving Soon in Plex (Could not reach Plex (ConnectionError)); "
+                            'the next update takes it out.')
+    state = db_get_meta(prune.LEAVING_KEY)
+    assert state['titles'] == [] and state['collections']['1']['key'] == '901', \
+        "off the stored list, and the collection still known for the next update"
+    with patch('app._prune_leaving_drop', side_effect=RuntimeError('boom')):
+        t = _delete(_plan([LONE]), 'op2')['titles'][0]
+    assert t['status'] == 'done' and 'may still be in Leaving Soon' in t['message']
+
+
+def test_a_title_stored_before_its_items_were_kept_is_found_in_plex(world):
+    held = _leaving({'units': [MOVIE], 'title': 'T', 'sub': '', 'since': '2020-01-01T00:00:00', 'found': True},
+                    items={'901': ['100']})
+    rm, items, dl = _plex_patched(held)
+    with rm as rm, items, dl, patch.object(_plex, 'items', return_value={'100': {'type': 'movie', 'section': '1'}}) as ask:
+        t = _delete(_plan([MOVIE]))['titles'][0]
+    assert ask.call_args.args[1] == ['100'], "the job's own key for the movie"
+    assert [c.args[1:] for c in rm.call_args_list] == [('901', '100')]
+    assert t['message'] == 'Taken out of Leaving Soon in Plex.'
+
+
+def test_leaving_soon_waits_for_every_library_file_to_go(world):
+    held = _leaving(_in_leaving([S1, S2], ('2', '201'), ('2', '202')), items={'901': []})
+    world.fail['delete2'] = _http(500, 'disk error')
+    rm, items, dl = _plex_patched(held)
+    with rm as rm, items:
+        t = _delete(_plan([S1, S2]))['titles'][0]
+    assert t['status'] == 'partial' and 'Leaving Soon' not in t['message'] and not rm.called
+    assert len(db_get_meta(prune.LEAVING_KEY)['titles']) == 1, 'half a pack is still in the library'
+
+
+def test_a_title_whose_torrent_stayed_still_leaves_leaving_soon(world):
+    held = _leaving(_in_leaving([MOVIE], ('1', '100')))
+    world.fail['remove'] = sources.SourceConnectionError('no')
+    rm, items, dl = _plex_patched(held)
+    with rm, items, dl:
+        t = _delete(_plan([MOVIE]))['titles'][0]
+    assert t['status'] == 'partial' and t['message'].endswith('Taken out of Leaving Soon in Plex.')
+    assert 'Leaving Soon' not in _records()[0]['message']
 
 
 def test_only_the_api_address_is_ever_asked(world):

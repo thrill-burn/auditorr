@@ -6136,6 +6136,19 @@ def _prune_running(kind):
     return next((o for o in _prune_ops.values() if o['kind'] == kind and o['state'] == 'running'), None)
 
 
+def _prune_gone_units(records=None):
+    """Every unit deleted since the last scan began. The scan's row still lists
+    them, so the page leaves them out, and Leaving Soon won't take them, until a
+    scan that began later publishes."""
+    import prune
+    if records is None:
+        records = db_get_meta(prune.HISTORY_KEY) or []
+    gen = db_get_meta('audit_generation') or {}
+    since = gen.get('started') or gen.get('id') or ''
+    return [u for r in records if r.get('deleted_at') and r['deleted_at'] >= since
+            for u in r.get('units') or []]
+
+
 def _prune_page_state(cfg):
     """What the page needs beside its facts, read when it asks and never cached:
     what's ignored, what's been deleted, and whether deleting is allowed.
@@ -6145,16 +6158,13 @@ def _prune_page_state(cfg):
     publishes."""
     import prune
     records = db_get_meta(prune.HISTORY_KEY) or []
-    gen = db_get_meta('audit_generation') or {}
-    since = gen.get('started') or gen.get('id') or ''
     with _prune_ops_lock:
         op = _prune_running('execute')
         running = op['id'] if op else None
     return {
         'ignored': db_get_meta(prune.IGNORED_KEY) or [],
         'pruned':  prune.history_rows(records, {running} if running else set()),
-        'gone':    [u for r in records if r.get('deleted_at') and r['deleted_at'] >= since
-                    for u in r.get('units') or []],
+        'gone':    _prune_gone_units(records),
         'running': running,
         'client':  _prune_client_name(cfg),
         'can_delete': {'library': bool(cfg.get('ALLOW_LIBRARY_DELETE')),
@@ -6171,7 +6181,8 @@ def workflows_prune_ignore():
 
     `{add: [{units: [[connection, service, arr id, season]], title, sub}],
     remove: [entry id]}`. Answers the whole list. No scan is nudged: it changes
-    what the page shows, not what's counted."""
+    what the page shows, not what's counted. A title ignored while it's in
+    Leaving Soon is taken out of Plex too (`_prune_leaving_ignored`)."""
     import prune
     data = request.json or {}
     add = [a for a in (data.get('add') or []) if isinstance(a, dict)]
@@ -6190,7 +6201,10 @@ def workflows_prune_ignore():
         return out
     entries = db_update_meta(prune.IGNORED_KEY, change)
     log.info("Prune: %d title(s) ignored, %d put back", counts['added'], counts['removed'])
-    return jsonify({'status': 'success', 'ignored': entries, **counts})
+    # Saved first: what Plex says can't undo an ignore. Putting one back adds
+    # nothing to Leaving Soon; the next pick or Update decides.
+    leaving = _prune_leaving_ignored(entries) if counts['added'] else {}
+    return jsonify({'status': 'success', 'ignored': entries, **counts, **leaving})
 
 
 def _prune_held_titles(cfg, data, posted):
@@ -6230,12 +6244,17 @@ def _prune_held_titles(cfg, data, posted):
 # What it changes in Plex is only ever its own collections, by rating key.
 
 _prune_leaving_lock = threading.Lock()
+# How long a delete waits for an update in progress before leaving the title
+# to the next update.
+_PRUNE_LEAVING_WAIT = 60
 
 
 def _prune_leaving_items(cfg, wanted):
-    """Each title's Plex items, found now: `(want, found)`. `wanted` is
+    """Each title's Plex items, found now: `(want, placed)`. `wanted` is
     `[(movie keys, [(show key, season)])]` a title; `want` is `{section: (kind,
-    [rating keys])}`, and `found[i]` whether Plex had anything for title `i`."""
+    [rating keys])}`, and `placed[i]` title `i`'s `[[section, rating key]]`,
+    empty where Plex had nothing for it. It's stored with the title, so a
+    delete takes out what the update put in."""
     from watch import _plex
     movies = [k for m, _s in wanted for k in m]
     meta = _plex.items(cfg, movies) if movies else {}
@@ -6244,25 +6263,25 @@ def _prune_leaving_items(cfg, wanted):
         for show, _n in ss:
             if show not in shows:
                 shows[show] = {s['index']: s for s in _plex.seasons(cfg, show) if s['section']}
-    want, found = {}, []
+    want, placed = {}, []
+
+    def put(section, kind, key, mine):
+        keys = want.setdefault(section, (kind, []))[1]
+        if key not in keys:
+            keys.append(key)
+        mine.append([section, key])
     for m, ss in wanted:
-        hit = False
+        mine = []
         for k in m:
             it = meta.get(k)
             if it and it['type'] == 'movie' and it['section']:
-                keys = want.setdefault(it['section'], ('movie', []))[1]
-                if k not in keys:
-                    keys.append(k)
-                hit = True
+                put(it['section'], 'movie', k, mine)
         for show, n in ss:
             s = shows.get(show, {}).get(n)
             if s:
-                keys = want.setdefault(s['section'], ('season', []))[1]
-                if s['key'] not in keys:
-                    keys.append(s['key'])
-                hit = True
-        found.append(hit)
-    return want, found
+                put(s['section'], 'season', s['key'], mine)
+        placed.append(mine)
+    return want, placed
 
 
 def _prune_leaving_sync(cfg, want, cols, problems):
@@ -6317,6 +6336,126 @@ def _prune_leaving_sync(cfg, want, cols, problems):
     return added, removed
 
 
+def _prune_leaving_take_out(cfg, split, old_keys, keep_on_failure=False):
+    """Take stored Leaving Soon titles out of Plex: the first of `split(titles)`'s
+    `(out, kept)`. Their items are the ones the update stored per title (`plex`);
+    for titles stored before updates kept them, `old_keys(titles)` gives a list
+    per title of its units' `join_watch` keys, and their items are found now. A
+    collection left empty is deleted.
+
+    Returns `(taken, problem)`: how many of them Plex held (None when no stored
+    title was picked, so nothing was asked), and None, `'busy'` (an update held
+    on past `_PRUNE_LEAVING_WAIT`) or what Plex said when it stopped answering.
+    The titles leave the stored list either way, unless `keep_on_failure`: a
+    title still in the library stays listed when Plex didn't answer, so the page
+    goes on showing it as moved and Update takes it out. Raises nothing of
+    Plex's; the caller's own outcome never depends on it."""
+    import prune
+    from watch import _plex
+    if not split((db_get_meta(prune.LEAVING_KEY) or {}).get('titles'))[0]:
+        return None, None
+    if not _prune_leaving_lock.acquire(timeout=_PRUNE_LEAVING_WAIT):
+        return 0, 'busy'
+    try:
+        state = db_get_meta(prune.LEAVING_KEY) or {}
+        out, kept = split(state.get('titles'))
+        if not out:
+            return None, None
+        # A title Plex couldn't find was never in the collection.
+        held = [t for t in out if t.get('found') is not False]
+        if not held:
+            db_set_meta(prune.LEAVING_KEY, {**state, 'titles': kept})
+            return 0, None
+        cols = {str(s): dict(c) for s, c in (state.get('collections') or {}).items()
+                if isinstance(c, dict) and c.get('key')}
+        failed = None
+        try:
+            items = [i for t in held if 'plex' in t for i in t['plex'] or ()]
+            older = [k for k in old_keys([t for t in held if 'plex' not in t]) if k] \
+                if any('plex' not in t for t in held) else []
+            if older:
+                for placed in _prune_leaving_items(cfg, [prune.leaving_wanted(k) for k in older])[1]:
+                    items += placed
+            touched, seen = set(), set()
+            for section, key in items:
+                if str(section) in cols and (str(section), str(key)) not in seen:
+                    seen.add((str(section), str(key)))
+                    _plex.collection_remove(cfg, cols[str(section)]['key'], str(key))
+                    touched.add(str(section))
+            for section in sorted(touched):
+                left = _plex.collection_items(cfg, cols[section]['key'])
+                if left == []:
+                    _plex.collection_delete(cfg, cols[section]['key'])
+                if not left:
+                    cols.pop(section)
+                else:
+                    cols[section]['items'] = len(left)
+        except _plex.PlexError as e:
+            log.warning("Prune: %d title(s) weren't taken out of Leaving Soon (%s)", len(held), type(e).__name__)
+            failed = str(e)
+        titles = state.get('titles') if failed and keep_on_failure else kept
+        db_set_meta(prune.LEAVING_KEY, {**state, 'titles': titles, 'collections': cols})
+        return len(held), failed
+    finally:
+        _prune_leaving_lock.release()
+
+
+def _prune_leaving_drop(cfg, units, keys):
+    """Take a title the delete has just emptied out of Leaving Soon (P21
+    amendment 1): every stored title whose units were all deleted. `keys()` is
+    the job's `join_watch` keys for the delete's units, a list per unit, for one
+    stored before updates kept its items. Returns a sentence for the title's
+    row, or None when it wasn't in Leaving Soon. The delete is done whatever
+    Plex says: a title off the library leaves the stored list either way, and
+    the next update takes out anything Plex still holds of it."""
+    import prune
+    taken, problem = _prune_leaving_take_out(
+        cfg, lambda titles: prune.leaving_split(titles, units), lambda _titles: [keys()])
+    if problem == 'busy':
+        return "It's still in Leaving Soon in Plex, which was being updated; the next update takes it out."
+    if problem:
+        return f"It's still in Leaving Soon in Plex ({problem}); the next update takes it out."
+    return 'Taken out of Leaving Soon in Plex.' if taken else None
+
+
+def _prune_leaving_ignored(entries):
+    """Take titles just ignored out of Leaving Soon (P21 amendment 3): every
+    stored title any of whose units the ignored list now names, as one ignored
+    unit takes its whole row off the page. Returns what the ignore answers with
+    besides the list: `leaving` (the stored state after), `leaving_out` (how many
+    titles Plex held) and `leaving_note` when Plex couldn't be changed; nothing
+    when no stored title is ignored. The ignore is saved whatever Plex says."""
+    import prune
+    cfg = db_load_config()
+    if not prune.prune_enabled(cfg):
+        return {}
+    # The page job's keys, for a title stored before updates kept its items.
+    with _prune_lock:
+        job = _prune_job['job']
+        ctx = job['ctx'] if job and job.get('state') == 'done' and job.get('ctx') else None
+    unit_keys = {json.dumps(list(u[:4])): ctx['keys'][i] for i, u in enumerate(ctx['units'])} if ctx else {}
+
+    def old_keys(titles):
+        return [[unit_keys[json.dumps(u)] for u in t.get('units') or () if json.dumps(u) in unit_keys]
+                for t in titles]
+    try:
+        taken, problem = _prune_leaving_take_out(
+            cfg, lambda titles: prune.leaving_ignored(titles, entries), old_keys, keep_on_failure=True)
+    except Exception as e:
+        log.warning("Prune: Leaving Soon wasn't checked after an ignore (%s)", type(e).__name__)
+        return {'leaving_note': 'It may still be in Leaving Soon in Plex. Update in Plex, on its card, takes it out.'}
+    if taken is None:
+        return {}
+    note = None
+    if problem == 'busy':
+        note = ('Leaving Soon in Plex was being updated, so it may still hold what you ignored. '
+                'Update in Plex, on its card, takes it out.')
+    elif problem:
+        note = f"Leaving Soon in Plex still holds what you ignored ({problem}). Update in Plex, on its card, takes it out."
+    return {'leaving': db_get_meta(prune.LEAVING_KEY) or None, 'leaving_out': 0 if problem else taken,
+            'leaving_note': note}
+
+
 @app.route('/api/workflows/prune/leaving', methods=['POST'])
 @require_auth
 def workflows_prune_leaving():
@@ -6350,11 +6489,15 @@ def workflows_prune_leaving():
         if ctx is None:
             return held
         ignored = db_get_meta(prune.IGNORED_KEY)
+        # A title deleted since the list was built: a page left open from
+        # before the delete would put it back.
+        gone = {json.dumps(u) for u in _prune_gone_units()}
         for t in held:
             idx = ctx['groups'][t['_group']][0]
             facts = [ctx['facts'][i] for i in idx]
             if prune.ignored_by(ignored, t['units']) or any(f['kept'] for f in facts) \
-                    or not all(f['in_plex'] for f in facts):
+                    or not all(f['in_plex'] for f in facts) \
+                    or any(json.dumps(u) in gone for u in t['units']):
                 skipped += 1
                 continue
             titles.append({k: t[k] for k in ('units', 'title', 'sub')})
@@ -6369,7 +6512,7 @@ def workflows_prune_leaving():
         before = {s: dict(c) for s, c in cols.items()}
         problems = []
         try:
-            want, found = _prune_leaving_items(cfg, wanted)
+            want, placed = _prune_leaving_items(cfg, wanted)
             added, removed = _prune_leaving_sync(cfg, want, cols, problems)
         except _plex.PlexError as e:
             log.warning("Prune: Leaving Soon couldn't be updated (%s)", type(e).__name__)
@@ -6382,12 +6525,12 @@ def workflows_prune_leaving():
                                        'the new list: update it again once Plex answers.'}), 502
         now = datetime.now().isoformat(timespec='seconds')
         entries = prune.leaving_entries(
-            prev.get('titles'), [{**t, 'found': f} for t, f in zip(titles, found)], now)
+            prev.get('titles'), [{**t, 'found': bool(p), 'plex': p} for t, p in zip(titles, placed)], now)
         state = {'titles': entries, 'size': size or prev.get('size'), 'updated_at': now,
                  'collections': cols, 'problems': problems}
         db_set_meta(prune.LEAVING_KEY, state)
         log.info("Prune: Leaving Soon holds %d title(s) in %d collection(s): %d item(s) in, "
-                 "%d out, %d left out", sum(found), len(cols), added, removed, skipped)
+                 "%d out, %d left out", sum(map(bool, placed)), len(cols), added, removed, skipped)
         return jsonify({'status': 'success', 'leaving': state, 'skipped': skipped,
                         'added': added, 'removed': removed})
     finally:
@@ -6850,15 +6993,24 @@ def _prune_delete(cfg, op, t):
     t['stage'] = 'torrents'
     trouble = _prune_remove_torrents(cfg, ctx, fresh)
     _prune_measure(t, fresh)
+    # Every library file is gone, so it's out of Leaving Soon too (P21
+    # amendment 1). Said on the row only: in the record it would go stale.
+    try:
+        leaving = _prune_leaving_drop(
+            cfg, t['units'], lambda: [ctx['keys'][i] for i in ctx['groups'][t['_source']['_group']][0]])
+    except Exception as e:
+        # The delete is done: nothing here may report it as anything else.
+        log.warning("Prune: Leaving Soon wasn't checked after a delete (%s)", type(e).__name__)
+        leaving = 'It may still be in Leaving Soon in Plex; the next update takes it out.'
     if trouble:
         message = (f'Its library files are deleted, but {trouble} Check {client}: '
                    'Triage lists any still there after the next scan.')
-        t.update(status='partial', stage=None, message=message)
+        t.update(status='partial', stage=None, message=' '.join(filter(None, [message, leaving])))
         update(status='partial', message=message, now=t['now'], later=t['later'])
         return
     short = fresh['now'] + fresh['later'] - t['now'] - t['later']
     message = 'Some of its files are still on disk, so it freed less than expected.' if short > 0 else None
-    t.update(status='done', stage=None, message=message)
+    t.update(status='done', stage=None, message=' '.join(filter(None, [message, leaving])) or None)
     update(status='done', message=message, now=t['now'], later=t['later'])
 
 

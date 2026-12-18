@@ -567,42 +567,59 @@ export default function Trumped({ onNavigate, initialOldTitle, triageDeadSeeds }
     setBusy(null)
   }
 
-  // Phase 2 — expand the confirmed seeds into their full cross-seed group.
+  // Phase 2 — expand the confirmed seeds into their full cross-seed group, then
+  // search for the replacement on the same click. The search changes nothing
+  // and reads only the group and the titles, so the second button it had (Find
+  // replacement release) was a click with no decision in it.
   const handleExpandGroup = async () => {
     setBusy('group'); setError(null); setAmbiguity(null)
+    const request = findRef.current
+    let g = null
     try {
       // Registration keys, not bare hashes (S05): the same release on two
       // instances is two candidates, and the server refuses to guess between them.
       const seeds = [...new Set((picks || []).map((_, i) => selected[i]).filter(Boolean))]
-      const g = await api.trumpResolveGroup(oldTitles.filter(t => t.trim()), seeds)
-      setGroup({ ...g, seed_hashes: seeds })
+      const r = await api.trumpResolveGroup(oldTitles.filter(t => t.trim()), seeds)
+      // Answered for titles or a tracker that have since been edited.
+      if (request === findRef.current) g = { ...r, seed_hashes: seeds }
     } catch (e) {
-      if (e.code === 'registration_ambiguous') setAmbiguity(e.data)
-      else setError(e.message)
+      if (request === findRef.current) {
+        if (e.code === 'registration_ambiguous') setAmbiguity(e.data)
+        else setError(e.message)
+      }
     }
-    setBusy(null)
+    if (!g) { setBusy(null); return }
+    // Flushed before the search is asked: the effect that clears the search
+    // when the group changes has to run before its answer lands, never after.
+    flushSync(() => { setGroup(g); setBusy('search') })
+    await handleSearch(undefined, g)
   }
 
-  const groupPaths = group ? [...new Set(group.torrents.flatMap(t => t.paths || []))] : []
-
-  const handleSearch = async (arrItem) => {
+  // `g` is passed by phase 2, whose group isn't in this render's state yet.
+  const handleSearch = async (arrItem, g = group) => {
     setBusy('search'); setError(null); setConflict(null)
+    const request = findRef.current
     try {
       // The PM's names and the group's own: how step 3 tells the trumped
       // release, often still cached on an indexer, from its replacement.
-      const removing = [...new Set([...oldTitles, ...group.torrents.map(t => t.name)]
+      const removing = [...new Set([...oldTitles, ...g.torrents.map(t => t.name)]
         .map(t => String(t || '').trim()).filter(Boolean))]
+      const groupPaths = [...new Set(g.torrents.flatMap(t => t.paths || []))]
       const r = await api.trumpSearchRelease({
         new_title: newTitle, indexer, group_paths: groupPaths, arr_item: arrItem || undefined,
         old_titles: removing,
       })
-      setSearch(r)
-      // Only an exact release is pre-selected. A near match is offered, never
-      // chosen for the user.
-      setChosenRelease(r.release || null)
-      setShowOthers(!r.release)
+      if (request === findRef.current) {
+        setSearch(r)
+        // Only an exact release is pre-selected. A near match is offered, never
+        // chosen for the user.
+        setChosenRelease(r.release || null)
+        setShowOthers(!r.release)
+      }
     } catch (e) {
-      if (e.code === 'arr_item_conflict') {
+      if (request !== findRef.current) {
+        // A title or the tracker was edited while it was out; the group is gone.
+      } else if (e.code === 'arr_item_conflict') {
         setConflict(e.data)
       } else {
         const d = e.data || {}
@@ -718,8 +735,11 @@ export default function Trumped({ onNavigate, initialOldTitle, triageDeadSeeds }
 
   // Step gating
   const step2 = parsed && picks != null
-  const step3 = step2 && (search != null || conflict != null)
-  const step4 = step2 && search != null
+  const step3 = step2 && group != null
+  // The group too: clearing it (Change selection, execute's 409 group_changed)
+  // leaves the search set for one render, until the groupKey effect runs, and
+  // step 4 reads the group.
+  const step4 = step3 && search != null
 
   return (
     <WorkflowPage>
@@ -804,11 +824,11 @@ export default function Trumped({ onNavigate, initialOldTitle, triageDeadSeeds }
         </StepShell>
 
         {/* Step 2 — pick the torrents, then confirm the expanded group */}
-        <StepShell n={2} active={step2} done={search != null} title="Confirm the hardlink group to remove">
+        <StepShell n={2} active={step2} done={group != null} title="Confirm the hardlink group to remove">
           {picks && !group && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
               <div style={{ fontSize: 'var(--font-base)', color: 'var(--text-dim)', lineHeight: 1.6 }}>
-                Pick the torrent that matches each trumped release{indexer ? ` — ${indexer}’s torrents come first` : ''}. The best match is pre-selected. Once you confirm, every cross-seed of the chosen torrents is added automatically.
+                Pick the torrent that matches each trumped release{indexer ? ` — ${indexer}’s torrents come first` : ''}. The best match is pre-selected. Once you confirm, every cross-seed of the chosen torrents is added automatically and the replacement is searched for. Nothing is removed until step 4.
               </div>
               {picks.map((p, i) => (
                 <div key={i} style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
@@ -831,7 +851,7 @@ export default function Trumped({ onNavigate, initialOldTitle, triageDeadSeeds }
               ))}
               <div>
                 <Button variant="primary" onClick={handleExpandGroup} disabled={busy != null || !Object.values(selected).some(Boolean)}>
-                  {busy === 'group' ? 'Expanding…' : 'Confirm & find cross-seeds →'}
+                  {busy === 'group' ? 'Finding cross-seeds…' : 'Confirm & find replacement →'}
                 </Button>
               </div>
             </div>
@@ -861,11 +881,10 @@ export default function Trumped({ onNavigate, initialOldTitle, triageDeadSeeds }
                 registration on a tracker that hasn’t trumped this release, remove the others by hand in {clientName} and use
                 {' '}<b>Grab only</b> below.
               </div>
-              {search == null && !conflict && (
-                <div style={{ display: 'flex', gap: 8 }}>
-                  <Button variant="primary" onClick={() => handleSearch()} disabled={busy != null}>
-                    {busy === 'search' ? 'Searching…' : 'Find replacement release →'}
-                  </Button>
+              {/* Until the swap runs: the search now starts on the confirm,
+                  so this is the way back to the picks once it has answered. */}
+              {result == null && (
+                <div>
                   <Button variant="ghost" onClick={() => setGroup(null)} disabled={busy != null}>
                     ← Change selection
                   </Button>
@@ -877,6 +896,17 @@ export default function Trumped({ onNavigate, initialOldTitle, triageDeadSeeds }
 
         {/* Step 3 — replacement release */}
         <StepShell n={3} active={step3} done={result != null} title="Replacement release">
+          {busy === 'search' && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 'var(--font-base)', color: 'var(--text-dim)' }}>
+              <Spinner size={10} /> Searching Sonarr/Radarr for the replacement…
+            </div>
+          )}
+          {/* A search that failed with nothing to show: the error is above. */}
+          {step3 && busy == null && search == null && !conflict && (
+            <div>
+              <Button variant="primary" onClick={() => handleSearch()}>Search again</Button>
+            </div>
+          )}
           {conflict && (
             <WorkflowWarning>
               <div style={{ fontWeight: 600, marginBottom: 4 }}>Two answers for which title this is</div>

@@ -1102,6 +1102,30 @@ def leaving_entries(prev, titles, now):
     return out
 
 
+def leaving_split(titles, units):
+    """`(out, kept)`: the stored Leaving Soon titles a delete of `units` takes
+    out, and the rest. Out is a title every one of whose units was deleted; one
+    that shares only some (its row has re-formed since the update) stays, and
+    the next update decides."""
+    deleted = {json.dumps(u) for u in units or ()}
+    out, kept = [], []
+    for t in titles or ():
+        us = t.get('units') or []
+        (out if us and all(json.dumps(u) in deleted for u in us) else kept).append(t)
+    return out, kept
+
+
+def leaving_ignored(titles, entries):
+    """`(out, kept)`: the stored Leaving Soon titles the ignored list now names,
+    and the rest. Out is a title any of whose units an entry covers (a season,
+    or its whole show), as one ignored unit takes its whole row off the page."""
+    out, kept = [], []
+    for t in titles or ():
+        us = t.get('units') or []
+        (out if us and ignored_by(entries, us) else kept).append(t)
+    return out, kept
+
+
 # ── Deleting (P19, P20) ──────────────────────────────────────────────────────
 #
 # The rules of a delete that need no arr, client or disk of their own: what a

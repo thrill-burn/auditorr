@@ -986,9 +986,11 @@ It takes four steps:
    unless another tracker holds a clearly closer name. A torrent named like the
    replacement — a REPACK you've already grabbed, say — is listed last and never
    pre-selected. You confirm which are really yours before anything is touched.
-   Each confirmed torrent is then expanded into every torrent sharing its files,
-   followed all the way through — a torrent sharing files with a cross-seed is
-   in the group too. That is the whole set that has to go together.
+   **Confirm & find replacement** expands each confirmed torrent into every
+   torrent sharing its files, followed all the way through — a torrent sharing
+   files with a cross-seed is in the group too. That is the whole set that has
+   to go together. The same click starts step 3's search; nothing is removed
+   until step 4. **Change selection** goes back to the picks.
 3. **Pick the replacement.** auditorr finds the Sonarr/Radarr entry from the
    files the group is hardlinked to, falling back to the new release's name,
    and searches it. The exact replacement on the PM's tracker is shown as
@@ -1238,19 +1240,23 @@ ignored, the whole row goes, since the row could only be deleted whole.
 
 *Ignored titles*, above the list, has them all. Select one there and press
 **Stop ignoring** to put it back. The list is kept by auditorr rather than your
-browser, so it's the same on every device.
+browser, so it's the same on every device. A title you ignore while it's in
+[Leaving Soon](#leaving-soon-in-plex) is taken out of it straight away; stopping
+ignoring one doesn't put it back in (an update does, if it's still in the top).
 
 To keep a title everywhere rather than only here, use a *keep* label in Plex or a
 *keep* tag in Sonarr/Radarr. Those still show under *Protected*, with the reason.
 
 ### Leaving Soon in Plex
 
-**Leaving Soon**, under the ranking, puts the top candidates in a *Leaving Soon*
-collection in Plex, so the people who watch can see what may go and ask you to
-keep something. It takes the candidates as the page shows them, in your ranking
-and through your filters: pick how many (top 10, 20, 50 or 100) and press **Put
-in Plex**. Ignored and protected titles are never candidates, so they're never
-in it.
+**Leaving Soon**, a card of its own under the ranking, puts the top candidates
+in a *Leaving Soon* collection in Plex, so the people who watch can see what may
+go and ask you to keep something. It takes the candidates as the page shows
+them, in your ranking and through your filters. Pick how many (**Top 10**, **20**,
+**50** or **100**) and they go in; pick **Off** and the collections are deleted.
+Ignored and protected titles are never candidates, so they're never in it, and
+ignoring a title that's already in it takes it out. If Plex can't be reached
+then, the page says so, and the next **Update in Plex** takes it out.
 
 - **One collection per Plex library**: movies in your movie library's, and a
   season of a show in your TV library's (the season, not the whole show).
@@ -1260,19 +1266,20 @@ in it.
   it the collections are still made, under each library's *Collections*, and
   the page says they aren't on Home. If you take one off Home in Plex, an
   update won't put it back.
-- **Plex changes only when you press Update in Plex.** Change the ranking and
-  the collection stays as it was; the page says what has moved since (titles
-  in it that aren't in the top now, titles in the top that aren't in it, titles
-  that have left the library), and each title in it says when it went in.
-  **Take out of Plex** deletes the collections.
+- **Plex changes only when you pick, or press Update in Plex.** Change the
+  ranking and the collection stays as it was; the card says what has moved
+  since (titles in it that aren't in the top now, titles in the top that aren't
+  in it, titles that have left the library) and offers **Update in Plex** to
+  make it the top again. Each title in it says when it went in.
 - **A collection you made yourself is never changed**, even one called
   Leaving Soon: auditorr only touches the ones it made. If one of those is
   deleted in Plex, the next update makes it again.
 - Plex shows a collection in its own order (by title, unless you change the
   collection's sort in Plex), not in the ranking's.
 
-Leaving Soon is a notice only. Deleting a title doesn't need it to have been in
-the collection, and doesn't check.
+Leaving Soon is a notice: deleting a title doesn't need it to have been in the
+collection. **Deleting one takes it out**, once its library files are gone (see
+[Deleting a title](#deleting-a-title)).
 
 ### Deleting a title
 
@@ -1315,6 +1322,10 @@ the rest:
 2. Sonarr or Radarr deletes its library files.
 3. auditorr checks the torrents once more, then your client removes them with
    their files.
+4. If the title is in [Leaving Soon](#leaving-soon-in-plex), it's taken out of
+   the collection in Plex, and a collection left empty is deleted. If Plex
+   doesn't answer, the title's row says so and the delete still counts as
+   done; the next *Update in Plex* takes it out.
 
 The library goes first on purpose. If something fails part way, the files are
 still in your torrents, the torrents are left alone, and the row says how far it
