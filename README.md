@@ -70,7 +70,7 @@ which one to open.
 
 Every workflow in one list, in a fixed order: **Baseline** to clear and then
 watch, **Ongoing** that never runs out, and **On demand** for when a tracker
-asks. Underneath sit 750+ **useless prizes** in the spirit of Progress Quest,
+asks or you need the space. Underneath sit 750+ **useless prizes** in the spirit of Progress Quest,
 awarded for work you were going to do anyway and never taken back.
 
 <p>

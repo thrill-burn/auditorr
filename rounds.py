@@ -30,6 +30,7 @@ import os
 import logging
 from datetime import datetime, timedelta
 
+import prune
 from arr import normalize_arr_connections
 
 log = logging.getLogger(__name__)
@@ -70,7 +71,7 @@ log = logging.getLogger(__name__)
 STAGE = {
     'cleanup': 'baseline', 'dedupe': 'baseline',
     'triage': 'ongoing', 'backfill': 'ongoing',
-    'trumped': 'ondemand',
+    'trumped': 'ondemand', 'prune': 'ondemand',
 }
 STAGE_LABEL = {
     'baseline': 'Baseline',
@@ -85,6 +86,7 @@ NATURE = {
     'triage':   'Keeps coming back',
     'backfill': 'Never really finishes',
     'trumped':  'Only when a tracker asks',
+    'prune':    'Only when space runs short',
 }
 
 # Each workflow earns its prize in a different *shape*, because the work has a
@@ -126,10 +128,17 @@ NATURE = {
 #              discrete, countable act with no pile behind it and no state that
 #              gets better. Counted at execute time, not at audit time, because
 #              a swap is an event and leaves no trace in the next scan.
+#   shears   — Prune. You start it when the disk is short, never because a
+#              scan found something wrong. Pays per **title** deleted (a movie,
+#              or a season or pack of them), counted when every library file
+#              of it is gone, because a delete leaves no trace a scan could
+#              tell apart from the arr removing something itself. Never by
+#              size: freeing space is a drive's job, and a bigger library must
+#              not be the way to win (PRUNE P22).
 REWARD_KIND = {
     'cleanup': 'zombie', 'dedupe': 'zombie',
     'triage': 'shovel', 'backfill': 'crystal',
-    'trumped': 'tribute',
+    'trumped': 'tribute', 'prune': 'shears',
 }
 
 # Which ladders a given workflow actually feeds. Used to show a concrete carrot
@@ -156,6 +165,7 @@ REWARD_KIND = {
 #   Triage / Backfill — Shoveler, Matchmaker. Cumulative counts of items
 #     handled, because these two never finish.
 #   Trumped — Kingmaker, a tally of compliance.
+#   Prune — Topiarist, a tally of titles deleted.
 LADDER_OWNER = {
     'sentinel':     ('cleanup',),
     'exterminator': ('cleanup',),
@@ -164,6 +174,7 @@ LADDER_OWNER = {
     'shoveler':     ('triage',),
     'matchmaker':   ('backfill',),
     'kingmaker':    ('trumped',),
+    'topiarist':    ('prune',),
     # The cross-cutting ones: nothing is wrong anywhere, so every pile-clearing
     # workflow feeds them. Flawless additionally needs a perfect hardlink ratio,
     # which is Backfill's job. All three are days or counts — none is bytes.
@@ -186,6 +197,7 @@ LADDER_PRIMARY = {
     'triage':   'shoveler',
     'backfill': 'matchmaker',
     'trumped':  'kingmaker',
+    'prune':    'topiarist',
 }
 
 # Empty progress record. Persisted in app_meta under `ns_progress` and advanced
@@ -275,7 +287,7 @@ _BACKFILL_FILES_CAP = 500
 _FAST_FIX_HOURS = 24
 
 # The canonical sequence. This is the sort order inside every bucket.
-WORKFLOW_ORDER = ('cleanup', 'dedupe', 'triage', 'backfill', 'trumped')
+WORKFLOW_ORDER = ('cleanup', 'dedupe', 'triage', 'backfill', 'trumped', 'prune')
 
 # `fix` outranks `blocked` deliberately: a real problem the user can act on
 # right now beats a setup gap, and setup gaps already have their own checklist
@@ -289,9 +301,13 @@ def _bucket(row):
 
     Baseline work outranks the long game whenever it is actionable at all —
     a couple of stray orphans is a 30-second job, and clearing it promotes the
-    next row immediately.
+    next row immediately. An on-demand row is last whatever its state: nothing
+    a scan finds starts Trumped or Prune, so neither may lead the page, and a
+    Prune without Plex set up ("blocked") must not sit above the clear rows.
     """
     stage, state = STAGE.get(row['id'], 'ongoing'), row['state']
+    if stage == 'ondemand':
+        return 8
     if state in ('fix', 'optimize'):
         return (0 if stage == 'baseline' else 1) * 2 + (0 if state == 'fix' else 1)
     return {'blocked': 4, 'maintain': 5, 'standby': 6}.get(state, 7)
@@ -608,12 +624,13 @@ def record_trump(progress, torrents=1, now=None):
     return p
 
 
-# The counters advanced by an *event* (`record_trump`, `record_backfill`)
-# rather than by a scan. Every one is cumulative or a latched peak, so the
-# larger of two readings is always the newer one.
+# The counters advanced by an *event* (`record_trump`, `record_backfill`,
+# `record_prune`) rather than by a scan. Every one is cumulative or a latched
+# peak, so the larger of two readings is always the newer one.
 EVENT_COUNTERS = ('trumps', 'trump_torrents', 'trump_max_group',
-                  'backfilled', 'backfill_releases', 'backfill_max')
-EVENT_STAMPS   = ('last_trump_at', 'last_backfill_at')
+                  'backfilled', 'backfill_releases', 'backfill_max',
+                  'pruned', 'prune_max')
+EVENT_STAMPS   = ('last_trump_at', 'last_backfill_at', 'last_prune_at')
 
 
 def merge_event_counters(computed, latest):
@@ -630,13 +647,20 @@ def merge_event_counters(computed, latest):
 
     Safe because these are the only fields the audit does not own: it never
     computes them, it only carries them forward.
+
+    A key neither side holds stays out. Prune's are kept out of
+    `EMPTY_PROGRESS` because their absence is what says Prune's past deletes
+    haven't been counted yet (`seed_prune`), and a merge that wrote a 0 would
+    say they had.
     """
     out = dict(computed or {})
     latest = latest or {}
     for key in EVENT_COUNTERS:
-        out[key] = max(int(out.get(key) or 0), int(latest.get(key) or 0))
+        if key in out or key in latest:
+            out[key] = max(int(out.get(key) or 0), int(latest.get(key) or 0))
     for key in EVENT_STAMPS:
-        out[key] = max(out.get(key) or '', latest.get(key) or '') or None
+        if key in out or key in latest:
+            out[key] = max(out.get(key) or '', latest.get(key) or '') or None
     return out
 
 
@@ -773,6 +797,64 @@ def record_backfill(progress, files=1, now=None):
     return p
 
 
+# Ceiling on the units credited to one pruned title, like `_BACKFILL_FILES_CAP`:
+# the count is the title's own, but it arrives from a record, so it's clamped.
+_PRUNE_UNITS_CAP = 500
+
+
+def seed_prune(progress, records):
+    """Count the deletes Prune made before Rounds counted them. Pure.
+
+    Prune deleted titles for days before it was on Rounds, and its own record
+    (`prune_history`) says what went and when, so those are counted once, the
+    first time either the scan or a delete reaches here (PRUNE P22). Only a
+    record whose status is `done` counts: every library file of it went, and so
+    did its torrents. A `partial` one may have kept library files, and the
+    record doesn't say which, so it isn't guessed at; a running one is the
+    title being deleted now, which its own credit counts.
+
+    The marker is the `pruned` key itself, which is why Prune's counters are
+    not in `EMPTY_PROGRESS`: once it's there, this does nothing. `records` of
+    None (couldn't read them) also does nothing, so a later call can still seed.
+    """
+    p = dict(progress or {})
+    if 'pruned' in p or records is None:
+        return p
+    done = [r for r in records if isinstance(r, dict) and r.get('status') == 'done']
+    p['pruned'] = len(done)
+    p['prune_max'] = max((min(len(r.get('units') or ()) or 1, _PRUNE_UNITS_CAP)
+                          for r in done), default=0)
+    stamps = [str(r.get('deleted_at') or r.get('at') or '') for r in done]
+    p['last_prune_at'] = max((s for s in stamps if s), default=None)
+    return p
+
+
+def record_prune(progress, units=1, records=None, now=None):
+    """Credit one title Prune deleted. Pure — returns a new dict.
+
+    Called from the delete once every library file of the title is gone, before
+    its torrents are removed: that's the part nothing can take back, and a
+    torrent the client then refuses to remove doesn't make the title any less
+    deleted. Counted at the event for Trumped's reason: the next scan sees a
+    smaller library, which is also what an arr removing something looks like.
+
+    `units` is how many movies and seasons the title held (a pack of three
+    seasons is one title of three), latched as the most in one delete for the
+    feat that reads it. `records` is Prune's record as it stands, for
+    `seed_prune`: the first credit after upgrading counts the deletes before it.
+    """
+    p = {**EMPTY_PROGRESS, **seed_prune(progress, records)}
+    try:
+        n = int(units or 1)
+    except (TypeError, ValueError):
+        n = 1
+    n = max(1, min(n, _PRUNE_UNITS_CAP))
+    p['pruned'] = int(p.get('pruned') or 0) + 1
+    p['prune_max'] = max(int(p.get('prune_max') or 0), n)
+    p['last_prune_at'] = (now or datetime.now()).isoformat()
+    return p
+
+
 def _days_since(stamp, now=None):
     if not stamp:
         return None
@@ -781,6 +863,22 @@ def _days_since(stamp, now=None):
     except (ValueError, TypeError):
         return None
     return max(0, delta.days)
+
+
+def _when(stamp, now=None):
+    """When an event was, in calendar days: "today", "yesterday", "3 days ago".
+
+    Not `_days_since`, which counts whole 24-hour spans (right for a streak) and
+    so called a swap made at nine last night "today"."""
+    if not stamp:
+        return 'at some point'
+    try:
+        days = ((now or datetime.now()).date() - datetime.fromisoformat(stamp).date()).days
+    except (ValueError, TypeError):
+        return 'at some point'
+    if days <= 0:
+        return 'today'
+    return 'yesterday' if days == 1 else f"{days} days ago"
 
 
 def _hours_since(stamp, now=None):
@@ -957,6 +1055,25 @@ def _workflow_rows(cfg, det, source_ok, arr_ok):
         'clear_line': 'Nothing to do until a tracker sends you a trump notice.',
     })
 
+    # ── Prune ────────────────────────────────────────────────────────────────
+    # On demand too: it starts from a disk short of space, which no scan says,
+    # and Plex is what it reads, so without Plex there's nothing it can rank.
+    # Blocked rather than standby then, so the card says what to set up; the
+    # stage keeps it out of the order and out of "Nothing Left To Do".
+    prune_on = prune.prune_enabled(cfg)
+    rows.append({
+        'id': 'prune', 'label': 'Prune', 'accent': 'var(--cyan)',
+        'card': None,
+        'state': 'standby' if prune_on else 'blocked',
+        'blocked_reason': None if prune_on else 'Connect Plex in Settings first.',
+        'count': 0, 'bytes': 0, 'score_lost': 0.0, 'score_max': 0.0,
+        'teaching': (
+            "Library titles that are big, unwatched and not earning on your trackers. "
+            "Prune deletes each from the library and the client together."
+        ),
+        'clear_line': 'Nothing to do until you need the space.',
+    })
+
     # Always the canonical sequence. The page renders fixed, labelled sections
     # (baseline → ongoing → on demand), so the layout carries the
     # ordering and nothing reshuffles under the user between visits. Magnitude
@@ -1044,9 +1161,7 @@ def _reward_line(row, progress, det):
                 'headline': 'No tribute paid. The trackers have not asked.',
                 'detail': 'Nothing accrues here until a PM arrives. Then it does, forever.',
             }
-        since = _days_since(p.get('last_trump_at'))
-        when  = ('today' if since == 0 else
-                 f"{_pluralize(since, 'day')} ago" if since is not None else 'at some point')
+        when  = _when(p.get('last_trump_at'))
         line = f"{swaps:,} paid · {_pluralize(rigs, 'registration')} retired"
         return {
             # `tally` drives the page: On demand is collapsed by default, so a
@@ -1054,6 +1169,22 @@ def _reward_line(row, progress, det):
             'kind': kind, 'tally': swaps,
             'headline': f"{line}. Last one {when}.",
             'detail': 'Every one of these was somebody else\'s idea. Counted anyway.',
+        }
+
+    if kind == 'shears':
+        n = int(p.get('pruned') or 0)
+        if not n:
+            return {
+                'kind': kind, 'tally': 0,
+                'headline': 'Nothing pruned. The disk has not asked.',
+                'detail': 'Nothing accrues here until you delete a title. Then it does, one per title.',
+            }
+        when  = _when(p.get('last_prune_at'))
+        return {
+            # `tally` opens the On demand section, as Trumped's does.
+            'kind': kind, 'tally': n,
+            'headline': f"{_pluralize(n, 'title')} pruned. Last one {when}.",
+            'detail': 'Counted per title, never by size. A bigger drive must not be the way to win.',
         }
 
     return {'kind': kind, 'headline': 'No prize. No pile. No streak.',
@@ -1213,6 +1344,7 @@ LADDER_FACET = {
     'exterminator':  ('work',    'orphan kills', 'times orphans hit zero'),
     'clonehunter':   ('work',    'dupe kills',   'times duplicates hit zero'),
     'kingmaker':     ('work',    'swaps',        'swaps complied with'),
+    'topiarist':     ('work',    'pruned',       'titles pruned'),
     'sentinel':      ('work',    'clean',        'without an orphan'),
     # Not 'clean' — Sentinel owns that word, and two tiles reading "12 days
     # clean" for two different piles is the ambiguity this field exists to kill.
@@ -1341,6 +1473,14 @@ TIER_TITLES = {
         'Serial Abdicator', 'Palace Regular', 'Court Official',
         'Master of Ceremonies', 'Keeper of the Crown', 'Dynasty Manager',
         'The Throne Is a Chair', 'Long Live Whoever',
+    ],
+    # Prune's. Gardening, because it is: you cut back what's grown past use so
+    # the rest has room. The last is the joke a topiarist ends on.
+    'topiarist': [
+        'First Snip', 'Deadheader', 'Weekend Gardener', 'Hedge Trimmer',
+        'Secateurs Drawn', 'Out With the Old', 'Ruthless Editor',
+        'Sparks No Joy', 'Clear-Cutter', 'Scorched Earth', 'Bonsai Library',
+        'Nothing Left to Cut',
     ],
     'sentinel': [
         'One Quiet Day', 'Two Days Clean', 'Three Day Weekend', 'A Full Week',
@@ -1819,6 +1959,15 @@ def _ladders(det, runs, cross, tracker_stats, best_score, lifetime_up, progress=
                 int((progress or {}).get('trumps') or 0),
                 [1, 2, 3, 5, 8, 12, 20, 30, 50, 75, 100, 200, 500, 1000],
                 _fmt_plain, 40),
+        # Prune's: titles deleted, counted at the delete (`record_prune`). Per
+        # title and never per byte, so a library twice the size can't climb it
+        # twice as fast. Gentle, like Kingmaker's: most people prune when the
+        # disk fills, a few titles at a time.
+        L('topiarist', 'Topiarist',
+                'Titles you pruned. Nobody was watching them and no tracker was asking. Now there is room.',
+                int((progress or {}).get('pruned') or 0),
+                [1, 2, 3, 5, 10, 25, 50, 100, 250, 500, 1000, 2500],
+                _fmt_plain, 40),
         # Zombie: the streak of a clean state holding. One per zombie, because
         # each row defends its own state — Dedupe used to have only its kill
         # counter, so a library that had never let a duplicate through had
@@ -2120,6 +2269,8 @@ FEAT_RUNG = {
     'thousand_backfills':     ('matchmaker', 1000),
     'trump_first':            ('kingmaker', 1),
     'trump_five':             ('kingmaker', 5),
+    'prune_first':            ('topiarist', 1),
+    'prune_ten':              ('topiarist', 10),
     'health_half':            ('custodian', 50),
     'health_good':            ('custodian', 75),
     'health_great':           ('custodian', 90),
@@ -2221,6 +2372,7 @@ def _feats(det, runs, cross, best_score, progress=None, ladders=None,
     backfilled  = int(p.get('backfilled') or 0)
     kills       = int(p.get('orphan_kills') or 0) + int(p.get('dupe_kills') or 0)
     trumps      = int(p.get('trumps') or 0)
+    pruned      = int(p.get('pruned') or 0)
     up          = float(lifetime_up or 0)
     titles      = det.get('title_count') or 0
     uhd_bytes   = det.get('uhd_bytes') or 0
@@ -2371,6 +2523,18 @@ def _feats(det, runs, cross, best_score, progress=None, ladders=None,
         ('absurd', 'trump_entourage', 'Deposed in Bulk',
          'Retire four or more registrations of the same release in a single trump swap.',
          int(p.get('trump_max_group') or 0) >= 4, 150),
+        # Prune's. The first two are its ladder's rungs 1 and 10 (FEAT_RUNG).
+        ('grind', 'prune_first', 'Let It Go',
+         'Prune a title. Nobody was going to watch it.',
+         pruned >= 1, 75),
+        ('grind', 'prune_ten', 'Spring Cleaning',
+         'Prune ten titles. Whatever the season.',
+         pruned >= 10, 200),
+        # Off `prune_max`, not the running total: three single films are not a
+        # box set.
+        ('absurd', 'prune_pack', 'The Whole Box Set',
+         'Prune three or more seasons in one title. A pack held them together, and it went whole.',
+         int(p.get('prune_max') or 0) >= 3, 150),
         # Latched off `backfill_max`, not the running total, for the same reason
         # Deposed in Bulk is: a dozen single films must not add up to a season.
         ('absurd', 'backfill_pack', 'A Season in One Go',
@@ -2563,6 +2727,7 @@ def _feats(det, runs, cross, best_score, progress=None, ladders=None,
         'groundhog':      (int(p.get('orphan_breaks') or 0) + int(p.get('dupe_breaks') or 0), 5, _fmt_plain),
         'trump_many':     (trumps, 25, _fmt_plain),
         'trump_entourage': (int(p.get('trump_max_group') or 0), 4, _fmt_plain),
+        'prune_pack':     (int(p.get('prune_max') or 0), 3, _fmt_plain),
         'backfill_pack':  (int(p.get('backfill_max') or 0), 10, _fmt_plain),
         'marathon_scan':  (longest_scan, 7200, _fmt_hours),
         'workhorse':      (auto_runs, 100, _fmt_plain),
@@ -2674,7 +2839,10 @@ def build_state(cfg, results, runs, lifetime_uploaded=0, progress=None):
     # Built before the feats because one of them ("Nothing Left To Do") is a
     # statement about the spine rather than about the audit numbers.
     rows = _workflow_rows(cfg, det, source_ok, arr_ok) if has_audit else []
-    all_clear = bool(rows) and all(r['state'] in ('maintain', 'standby') for r in rows)
+    # On-demand rows don't count: nothing waits on Trumped or Prune, and Prune
+    # without Plex set up is blocked on a library that needs nothing.
+    all_clear = bool(rows) and all(r['state'] in ('maintain', 'standby') for r in rows
+                                   if r['stage'] != 'ondemand')
     feats   = _feats(det, runs, cross, best_score, progress, ladders,
                      lifetime_up=lifetime_uploaded, seeding=seeding,
                      n_trackers=n_trackers, all_clear=all_clear)

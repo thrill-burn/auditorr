@@ -774,6 +774,54 @@ def test_a_removal_the_client_refused_is_partial(world):
     assert _records()[0]['status'] == 'partial'
 
 
+# ── Rounds (P22): a title is counted once every library file of it is gone ───
+
+def _old_record(status, rid):
+    return {'id': rid, 'status': status, 'units': [S1], 'at': '2026-12-01T10:00:00',
+            'deleted_at': '2026-12-01T10:05:00', 'title': 'Old', 'sub': 'S01'}
+
+
+def test_a_deleted_title_is_counted_on_rounds_with_the_ones_before_it(world):
+    db_set_meta('ns_progress', {'shoveled': 7})
+    db_set_meta(prune.HISTORY_KEY, [_old_record('done', 'o1'), _old_record('done', 'o2'),
+                                    _old_record('partial', 'o3')])
+    assert _delete(_plan([S1, S2]))['titles'][0]['status'] == 'done'
+    p = db_get_meta('ns_progress')
+    assert (p['pruned'], p['prune_max'], p['shoveled']) == (3, 2, 7)
+    assert _delete(_plan([MOVIE]), op_id='op2')['titles'][0]['status'] == 'done'
+    assert db_get_meta('ns_progress')['pruned'] == 4, 'the records are counted once'
+
+
+def test_a_title_whose_torrents_stayed_is_still_counted(world):
+    db_set_meta('ns_progress', {})
+    world.fail['remove'] = sources.SourceConnectionError('no')
+    assert _delete(_plan([MOVIE]))['titles'][0]['status'] == 'partial'
+    assert db_get_meta('ns_progress')['pruned'] == 1
+
+
+def test_a_title_that_kept_library_files_is_not_counted(world):
+    db_set_meta('ns_progress', {'shoveled': 7})
+    world.fail['delete2'] = _http(500, 'disk error')
+    assert _delete(_plan([S1, S2]))['titles'][0]['status'] == 'partial'
+    assert db_get_meta('ns_progress') == {'shoveled': 7}
+
+
+def test_a_title_that_deleted_nothing_is_not_counted(world):
+    db_set_meta('ns_progress', {'shoveled': 7})
+    world.fail['monitor1'] = _http(500, 'database is locked')
+    assert _delete(_plan([MOVIE]))['titles'][0]['status'] == 'failed'
+    assert db_get_meta('ns_progress') == {'shoveled': 7}
+
+
+def test_rounds_failing_never_changes_the_delete(world, caplog):
+    db_set_meta('ns_progress', {})
+    with patch('rounds.record_prune', side_effect=RuntimeError('boom')), \
+            caplog.at_level(logging.WARNING):
+        t = _delete(_plan([MOVIE]))['titles'][0]
+    assert t['status'] == 'done' and world.happened('remove')
+    assert "wasn't counted on Rounds" in caplog.text
+
+
 def test_files_still_there_afterwards_are_not_counted_as_freed(world):
     world.on['delete'] = lambda: world.link(
         f'{world.torrents}/movies/Film.2001-GRP/Film.mkv', f'{world.torrents}/x.mkv')

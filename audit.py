@@ -4175,6 +4175,13 @@ def run_audit_process(trigger=None, persist_source_errors=True):
             # what makes the prize layer ratchet — points accrue for action and
             # nothing is ever deducted for inaction or regression.
             _ns_runs  = db_get_recent_runs(limit=2000)
+            # Prune deleted titles before it was on Rounds, and its own record
+            # says which: counted once, here or at the next delete, whichever
+            # comes first (rounds.seed_prune, PRUNE P22). Only on a progress
+            # record that exists, since a seeded empty one would read as an
+            # install that predates the achievement timeline.
+            if _ns_prev and 'pruned' not in _ns_prev:
+                _ns_prev = rounds.seed_prune(_ns_prev, db_get_meta(prune.HISTORY_KEY) or [])
             _ns_state = rounds.build_state(
                 cfg, result, _ns_runs, progress=_ns_prev)
             # `runs` is read once ever, on the audit that first writes a

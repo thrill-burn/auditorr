@@ -6897,6 +6897,22 @@ def _prune_record(op, t, fresh):
     return update, drop
 
 
+def _prune_rounds_credit(t):
+    """One title on Rounds' Topiarist ladder (PRUNE P22), once every library
+    file of it is gone: that's the part nothing takes back, so a torrent the
+    client then keeps doesn't undo it. Prune's record is read for
+    `rounds.seed_prune`, which counts the deletes made before this was built
+    the first time a credit lands. A failure here is logged and never changes
+    the delete."""
+    import prune
+    try:
+        records = db_get_meta(prune.HISTORY_KEY) or []
+        db_update_meta('ns_progress', lambda p: rounds.record_prune(
+            p, units=len(t.get('units') or ()), records=records))
+    except Exception as e:
+        log.warning("Prune: the delete wasn't counted on Rounds (%s)", type(e).__name__)
+
+
 def _prune_files_left(cfg, u, patient):
     """The unit's checked files that are still there: as the arr lists them, or,
     when it can't say, as the disk has them. `patient` waits while the number
@@ -6991,6 +7007,7 @@ def _prune_delete(cfg, op, t):
         return
 
     t['stage'] = 'torrents'
+    _prune_rounds_credit(t)
     trouble = _prune_remove_torrents(cfg, ctx, fresh)
     _prune_measure(t, fresh)
     # Every library file is gone, so it's out of Leaving Soon too (P21

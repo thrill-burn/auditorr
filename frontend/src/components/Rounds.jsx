@@ -95,6 +95,7 @@ const I = {
   exterminator: <><circle cx="9" cy="12" r="1"/><circle cx="15" cy="12" r="1"/><path d="M8 20v2h8v-2"/><path d="M20 12a8 8 0 1 0-16 0c0 2.5 1 4 2 5v3h12v-3c1-1 2-2.5 2-5Z"/></>,
   clonehunter:  <><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></>,
   kingmaker:    <><path d="m2 6 4 4 6-7 6 7 4-4-2 12H4z"/><path d="M4 21h16"/></>,
+  topiarist:    <><circle cx="6" cy="6" r="3"/><path d="M8.12 8.12 12 12"/><path d="M20 4 8.12 15.88"/><circle cx="6" cy="18" r="3"/><path d="M14.8 14.8 20 20"/></>,
   sentinel:     <><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></>,
   // One square, and an X where its copy would be.
   singleton:    <><rect x="2" y="3" width="12" height="12" rx="2"/><path d="m15 15 6 6"/><path d="m21 15-6 6"/></>,
@@ -1252,6 +1253,7 @@ export default function Rounds({ onNavigate }) {
   const { setup, rows, health } = data
   const byId = Object.fromEntries((rows || []).map(r => [r.id, r]))
   const baseline = ['cleanup', 'dedupe'].map(id => byId[id]).filter(Boolean)
+  const onDemand = ['trumped', 'prune'].map(id => byId[id]).filter(Boolean)
   const baselineClear = baseline.length > 0 && baseline.every(r => !['fix', 'optimize'].includes(r.state))
 
   return (
@@ -1310,23 +1312,26 @@ export default function Rounds({ onNavigate }) {
             </div>
           </Section>
 
-          {byId.trumped && (
+          {onDemand.length > 0 && (
             <Section
               title="On demand"
-              /* No sub: it said "Only when a tracker asks.", word for word the
-                 Trumped card's own line just below it, the only card in it.
-                 Collapsed until you have actually done one. Once there is a
-                 Kingmaker tally to show, hiding it behind a closed section
-                 means the only user who earned it never sees it. */
-              defaultOpen={(byId.trumped.reward?.tally || 0) > 0}
+              /* No sub: each card's own line says when it's needed (a tracker
+                 asks, space runs short). Collapsed until you have actually
+                 done one. Once there is a Kingmaker or Topiarist tally to
+                 show, hiding it behind a closed section means the only user
+                 who earned it never sees it. */
+              defaultOpen={onDemand.some(r => (r.reward?.tally || 0) > 0)}
             >
               {/* The tally still decides whether the *section* opens — a user
                   who has earned a Kingmaker streak must not have it hidden
-                  behind a closed section — but the card itself follows the same
+                  behind a closed section — but each card follows the same
                   state rule as every other card. A compact card still renders
                   its reward line, so nothing is lost by collapsing it. */}
-              <WorkflowCard row={byId.trumped} onNavigate={onNavigate}
-                compact={isCompact(byId.trumped)} />
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                {onDemand.map(r => (
+                  <WorkflowCard key={r.id} row={r} onNavigate={onNavigate} compact={isCompact(r)} />
+                ))}
+              </div>
             </Section>
           )}
         </>

@@ -61,8 +61,8 @@ def _row(state, wf_id):
 
 def test_clean_library_never_bottoms_out():
     """Every workflow still gets a row, and none of them read as a problem."""
-    st = rounds.build_state(_cfg(), _results(_details()), _runs())
-    assert len(st['rows']) == 5
+    st = rounds.build_state(_cfg(PLEX_URL='http://plex', PLEX_TOKEN='t'), _results(_details()), _runs())
+    assert [r['id'] for r in st['rows']] == list(rounds.WORKFLOW_ORDER)
     assert {r['state'] for r in st['rows']} <= {'maintain', 'standby'}
     assert st['hero'] is not None
 
@@ -185,7 +185,7 @@ def test_trumped_is_never_prioritized():
     det = _details(orphaned_torrent_count=50, orphaned_torrent_size=2 * TB, or_score=0.0)
     st = rounds.build_state(_cfg(), _results(det), _runs())
     assert _row(st, 'trumped')['state'] == 'standby'
-    assert st['rows'][-1]['id'] == 'trumped'
+    assert [r['id'] for r in st['rows'][-2:]] == ['trumped', 'prune']
 
 
 def test_no_audit_yet_is_setup_stage():
@@ -930,6 +930,134 @@ def test_an_audit_never_clears_trump_credit():
     assert p2['trump_max_group'] == 3
 
 
+# ── Prune: titles deleted, counted at the delete (PRUNE P22) ─────────────────
+#
+# A delete leaves a smaller library, which a scan can't tell from the arr
+# removing something itself, so `record_prune` is called from the delete once
+# every library file of a title is gone. Prune's own record of deletes counts
+# what went before Rounds counted it, once (`seed_prune`).
+
+def _prune_records(*statuses, units=1):
+    return [{'id': f'r{i}', 'status': s, 'units': [['c', 'sonarr', i, n] for n in range(units)],
+             'at': f'2026-12-1{i}T10:00:00', 'deleted_at': f'2026-12-1{i}T10:05:00'}
+            for i, s in enumerate(statuses)]
+
+
+def test_record_prune_counts_titles_and_latches_the_most_units():
+    p = rounds.record_prune(None, units=3, records=[])
+    assert p['pruned'] == 1 and p['prune_max'] == 3 and p['last_prune_at']
+    p = rounds.record_prune(p, units=1, records=[])
+    assert p['pruned'] == 2
+    assert p['prune_max'] == 3, 'a later, smaller title must not lower the latched peak'
+    before = rounds.record_prune(None, records=[])
+    after = rounds.record_prune(before, records=[])
+    assert before['pruned'] == 1 and after['pruned'] == 2, 'must not mutate its input'
+    assert rounds.record_prune(None, units=10 ** 6, records=[])['prune_max'] == rounds._PRUNE_UNITS_CAP
+    assert rounds.record_prune(None, units='x', records=[])['prune_max'] == 1
+
+
+def test_past_deletes_are_counted_once_from_prunes_record():
+    """Only `done` records: a partial one may have kept library files, and a
+    running one is the title whose own credit is being counted."""
+    recs = _prune_records('done', 'done', 'partial', 'running', 'interrupted', 'done')
+    p = rounds.seed_prune({'shoveled': 4}, recs)
+    assert p['pruned'] == 3 and p['shoveled'] == 4
+    assert p['last_prune_at'] == '2026-12-15T10:05:00'
+    assert rounds.seed_prune(p, recs + _prune_records('done')) == p, 'seeded once'
+    assert 'pruned' not in rounds.seed_prune({}, None), "records that couldn't be read seed nothing"
+    assert rounds.seed_prune({}, [])['pruned'] == 0
+    assert rounds.seed_prune({}, _prune_records('done', units=4))['prune_max'] == 4
+    # The first delete after upgrading counts what went before it, then itself.
+    assert rounds.record_prune({}, units=1, records=recs)['pruned'] == 4
+
+
+def test_nothing_else_marks_prune_as_counted():
+    """The `pruned` key is the marker, so no other write may add it: a trump,
+    a backfill or a scan before Prune's record is read would lose its deletes."""
+    cfg, det = _cfg(), _details()
+    assert 'pruned' not in rounds.record_trump(None)
+    assert 'pruned' not in rounds.record_backfill(None)
+    st = rounds.build_state(cfg, _results(det), _runs())
+    computed = rounds.update_progress(None, cfg, det, state=st)
+    assert 'pruned' not in computed
+    assert not {'pruned', 'prune_max', 'last_prune_at'} & set(
+        rounds.merge_event_counters(computed, rounds.record_trump(None)))
+
+
+def test_a_prune_credit_that_lands_mid_scan_survives_the_scans_write():
+    cfg, det = _cfg(), _details()
+    at_start = rounds.seed_prune(None, _prune_records('done', 'done'))
+    st = rounds.build_state(cfg, _results(det), _runs(), progress=at_start)
+    latest = rounds.record_prune(at_start, units=3, records=[])
+    computed = rounds.update_progress(at_start, cfg, det, state=st)
+    assert computed['pruned'] == 2
+    merged = rounds.merge_event_counters(computed, latest)
+    assert merged['pruned'] == 3 and merged['prune_max'] == 3
+    assert merged['last_prune_at'] == latest['last_prune_at']
+
+
+def test_pruning_climbs_topiarist_and_earns_its_feats():
+    cfg, res = _cfg(), _results(_details())
+    base = rounds.build_state(cfg, res, _runs())
+    top = next(l for l in base['ladders'] if l['id'] == 'topiarist')
+    assert top['tier'] == 0 and top['value'] == 0 and top['group'] == 'work'
+    p = None
+    for _ in range(10):
+        p = rounds.record_prune(p, units=1, records=[])
+    after = rounds.build_state(cfg, res, _runs(), progress=p)
+    top = next(l for l in after['ladders'] if l['id'] == 'topiarist')
+    assert top['value'] == 10 and top['tier'] == 5
+    assert after['rank']['points'] > base['rank']['points']
+    earned = {f['id'] for f in after['feats'] if f['earned']}
+    assert {'prune_first', 'prune_ten'} <= earned
+    assert 'prune_pack' not in earned, 'ten single titles are not three seasons in one'
+    pack = rounds.build_state(cfg, res, _runs(), progress=rounds.record_prune(None, units=3, records=[]))
+    assert next(f for f in pack['feats'] if f['id'] == 'prune_pack')['earned']
+
+
+def test_prune_row_is_on_demand_and_says_what_to_set_up():
+    res = _results(_details())
+    off = _row(rounds.build_state(_cfg(), res, _runs()), 'prune')
+    assert off['stage'] == 'ondemand' and off['state'] == 'blocked'
+    assert 'Plex' in off['summary']
+    assert off['reward_kind'] == 'shears' and off['reward']['tally'] == 0
+    assert off['next_prize']['ladder_id'] == 'topiarist'
+    on_cfg = _cfg(PLEX_URL='http://plex', PLEX_TOKEN='t')
+    on = _row(rounds.build_state(on_cfg, res, _runs()), 'prune')
+    assert on['state'] == 'standby' and on['summary'] == on['clear_line']
+    p = rounds.record_prune(rounds.record_prune(None, records=[]), records=[])
+    warm = _row(rounds.build_state(on_cfg, res, _runs(), progress=p), 'prune')
+    assert warm['reward']['tally'] == 2
+    assert warm['reward']['headline'] == '2 titles pruned. Last one today.'
+
+
+def test_prune_without_plex_never_blocks_nothing_left_to_do():
+    """Prune is optional: a library with nothing waiting reads clear whether
+    or not Plex is set up, and a blocked Prune sits last, not first."""
+    st = rounds.build_state(_cfg(), _results(_details()), _runs())
+    assert _row(st, 'prune')['state'] == 'blocked'
+    assert next(f for f in st['feats'] if f['id'] == 'nothing_left')['earned']
+    assert st['rows'][-1]['id'] == 'prune' and st['hero'] != 'prune'
+
+
+def test_last_one_is_said_in_calendar_days():
+    """A swap or delete made at nine last night was yesterday, not today, though
+    it's under a day ago."""
+    now = datetime(2026, 12, 18, 8, 0)
+    assert rounds._when('2026-12-18T07:00:00', now) == 'today'
+    assert rounds._when('2026-12-17T21:00:00', now) == 'yesterday'
+    assert rounds._when('2026-12-15T23:59:00', now) == '3 days ago'
+    assert rounds._when(None, now) == rounds._when('nonsense', now) == 'at some point'
+
+
+def test_an_audit_never_clears_prune_credit():
+    cfg, det = _cfg(), _details()
+    p = rounds.record_prune(None, units=2, records=[])
+    st = rounds.build_state(cfg, _results(det), _runs(), progress=p)
+    p2 = rounds.update_progress(p, cfg, det, state=st, resolved=0)
+    assert p2['pruned'] == 1 and p2['prune_max'] == 2
+
+
 # ── The aspirational tier ────────────────────────────────────────────────────
 #
 # Everything below exists because the prize layer used to go dead for exactly
@@ -1275,12 +1403,14 @@ def _milestone_fixtures():
                     total_torrents_size=15 * TB, media_file_count=4000,
                     torrent_file_count=4000, title_count=732, max_seed_secs=400 * 86400),
            _daily_runs(300, 92.0), 22 * TB, 9, 1.74,
-           {'shoveled': 269, 'backfilled': 63, 'trumps': 29, 'immaculate_since': ago(40)})
+           {'shoveled': 269, 'backfilled': 63, 'trumps': 29, 'pruned': 12,
+            'immaculate_since': ago(40)})
     huge = (_details(total_media_size=3 * 1024 * TB, hardlinked_media_size=int(3 * 1024 * TB * 0.995),
                      total_torrents_size=3 * 1024 * TB, media_file_count=10_000_000,
                      torrent_file_count=10_000_000, title_count=20000, max_seed_secs=400 * 86400),
             _daily_runs(2000, 100.0), 200 * TB, 12, 2.5,
-            {'shoveled': 20000, 'backfilled': 2000, 'trumps': 6, 'immaculate_since': ago(400)})
+            {'shoveled': 20000, 'backfilled': 2000, 'trumps': 6, 'pruned': 3,
+             'immaculate_since': ago(400)})
     out = []
     for det, runs, up, n_trackers, mult, prog in (small, mid, huge):
         seeding = 100 * TB if up > 50 * TB else 27 * TB

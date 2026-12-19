@@ -23,7 +23,7 @@ before running, or a confirmed action on selections you made.
 
 ## Rounds
 
-**Rounds** is the index for the five. It's the page to open when you know
+**Rounds** is the index for the six. It's the page to open when you know
 something needs doing but not which thing.
 
 Each workflow gets one row, in a state auditorr works out from your last audit:
@@ -34,7 +34,7 @@ Each workflow gets one row, in a state auditorr works out from your last audit:
 | **Blocked** | Can't run until you finish something in Config. |
 | **Could improve** | Under the threshold, but there's still something there. |
 | **Clear** | Nothing to do. The row stays, so you know it's being watched. |
-| **On standby** | Trumped only. It starts when a tracker PMs you, not before. |
+| **On standby** | Trumped and Prune. Trumped starts when a tracker PMs you, Prune when you need the space. Prune reads **Blocked** until Plex is set up. |
 
 The rows sit in three fixed sections, and the sections are the point:
 
@@ -43,7 +43,8 @@ The rows sit in three fixed sections, and the sections are the point:
 - **Ongoing** — Triage, then Backfill. These never have a last item. New
   downloads keep refilling Triage, and a library that keeps growing keeps
   finding new gaps for Backfill.
-- **On demand** — Trumped. Nothing to do until a tracker asks.
+- **On demand** — Trumped and Prune. Nothing to do until a tracker asks, or
+  until you need the space.
 
 The order never changes between visits, and it isn't ranked by whichever number
 is biggest today. Hardlinked Media is 70 of the 100 health points because it's
@@ -55,7 +56,7 @@ install the slowest workflow in the app as step one.
 ### Useless prizes
 
 Under the work is a shelf of prizes, and the heading is not being modest: over
-650 rungs across 42 ladders, plus three dozen one-off feats, for things like how
+650 rungs across 43 ladders, plus three dozen one-off feats, for things like how
 much you have, how much you've given back, and how long auditorr has been
 running. Every rung is named rather than numbered — the joke only works if it's
 specific — and each medallion shows which rung you're on out of how many, and
@@ -94,7 +95,10 @@ held the clean state (**Sentinel**, **Singleton**) and how many times you've had
 to take it back (**Exterminator**, **Clone Hunter**). Triage counts items
 shovelled off the pile (**Shoveler**) and Backfill counts files you found a
 torrent for (**Matchmaker**), because those two never finish. Trumped tallies
-swaps you complied with (**Kingmaker**).
+swaps you complied with (**Kingmaker**), and Prune counts titles you deleted
+(**Topiarist**), one per title, never by size. Prune counts the deletes you made
+before it was on Rounds, too: the first scan after you update reads them from
+Prune's own record of deletes.
 
 They're monotonic: prizes are awarded for what you've done and are never taken
 back if your library shrinks or a count climbs again. Nothing about them appears
