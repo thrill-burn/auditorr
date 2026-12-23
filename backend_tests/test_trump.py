@@ -3,7 +3,7 @@ from unittest.mock import patch
 
 import app
 from arr import (
-    parse_trump_pm, match_trump_release, match_trumped_torrent, _norm_release_name,
+    parse_trump_pm, match_trump_release, match_trumped_torrent, _norm_release_name, _release_name_key,
     rank_release_matches, score_release_match, _audio_codec, title_soft_match,
     indexer_key, tracker_matches_indexer, _release_group_tag, _release_match_features,
     rank_trump_replacements, rank_trumped_candidates, _title_core_tokens,
@@ -172,6 +172,42 @@ class TrumpReleaseBrowseTests(unittest.TestCase):
         self.assertFalse(cands[0]['trumped'])
 
 
+class ReleaseNameSpellingTests(unittest.TestCase):
+    """TR29 — a PM and a file spell one format two ways, and "exact" means the
+    same release, not the same characters."""
+
+    PM  = 'Arvel (API) (Prowlarr)'
+    OLD = 'THE PAPER LANTERN 2024 2160p NF WEB-DL DD+ 5.1 Atmos DV HDR H.265-OLDGRP'
+    NEW = 'THE PAPER LANTERN 2024 2160p NF WEB-DL DD+ 5.1 Atmos DV HDR H.265-NEWGRP'
+    FILE = 'The.Paper.Lantern.2024.2160p.NF.WEB-DL.DDP5.1.Atmos.DV.HDR.H.265-NEWGRP.mkv'
+
+    def test_the_pms_release_is_preselected_under_the_files_spelling(self):
+        titles = [self.FILE.replace('.HDR', ''), self.FILE.replace('.DV.HDR', ''),
+                  self.FILE.replace('2160p', '1080p'), self.FILE.replace('2024', '2024.REPACK'),
+                  self.FILE.replace('NEWGRP', 'OLDGRP'), self.FILE]
+        rels = [{'guid': t, 'title': t, 'indexer': self.PM, 'seeders': 99 - i} for i, t in enumerate(titles)]
+        rels.append({'guid': 'else', 'title': self.FILE, 'indexer': 'Bramble', 'seeders': 500})
+        release, cands = rank_trump_replacements(rels, self.NEW, self.PM, [self.OLD])
+        self.assertEqual(release['guid'], self.FILE)
+        self.assertEqual(cands[0]['guid'], self.FILE)
+        self.assertEqual([c['guid'] for c in cands if c['exact']], [self.FILE, 'else'])
+        self.assertEqual([c['guid'] for c in cands if c['trumped']], [titles[4]])
+
+    def test_spellings_of_one_format_are_one_name(self):
+        for a, b in (('X DD+ 5.1-G', 'X.DDP5.1-G'), ('X E-AC-3 5.1-G', 'X.EAC3.5.1-G'),
+                     ('X DDP 5.1-G', 'X.EAC3.5.1-G'), ('X AAC 2.0-G', 'X.AAC2.0-G'),
+                     ('X DTS-HD MA 5.1-G', 'X.DTS-HD.MA5.1-G'), ('X TrueHD 7.1-G', 'X.TrueHD7.1-G'),
+                     ('X HDR10+ x265-G', 'X.HDR10P.x265-G'), ('X HDR10Plus x265-G', 'X.HDR10+.x265-G'),
+                     ('X H.265-G', 'X.H265-G')):
+            self.assertEqual(_release_name_key(a), _release_name_key(b), (a, b))
+
+    def test_what_tells_two_releases_apart_is_never_folded(self):
+        for a, b in (('X DD 5.1-G', 'X DDP5.1-G'), ('X DDP5.1-G', 'X DDP7.1-G'), ('X DDP5.1-G', 'X DDPA5.1-G'),
+                     ('X HDR-G', 'X HDR10+-G'), ('X HDR10-G', 'X HDR10+-G'), ('X H.264-G', 'X H.265-G'),
+                     ('X x265-G', 'X H265-G'), ('X-G', 'X REPACK-G'), ('X DV-G', 'X DV HDR-G')):
+            self.assertNotEqual(_release_name_key(a), _release_name_key(b), (a, b))
+
+
 class TrumpedCandidatesTests(unittest.TestCase):
     """TR20 — step 2's picker: every client torrent that clears the title gate,
     the PM's tracker first, and never the replacement pre-selected for deletion.
@@ -217,7 +253,7 @@ class TrumpedCandidatesTests(unittest.TestCase):
         """Only the REPACK holds every word of the PM's old name, so the matcher's
         subset tier alone would pick it."""
         rows = [self._row('r', self.NEW.replace(' ', '.'), 'arvel.test'),
-                self._row('o', 'HALCYON.S04E01.The.Landing.2160p.AMZN.WEB-DL.DD+.5.1.H.265-Kitsune', 'arvel.test')]
+                self._row('o', 'HALCYON.S04E01.2160p.AMZN.WEB-DL.DDP5.1.H.265-Kitsune', 'arvel.test')]
         self.assertEqual(match_trumped_torrent(rows, self.OLD)['hash'], 'r')
         auto, cands = rank_trumped_candidates(rows, self.OLD, self.PM, self.NEW)
         self.assertEqual(auto['hash'], 'o')
@@ -759,6 +795,23 @@ class TitleSoftMatchTests(unittest.TestCase):
     def test_empty_is_safe(self):
         self.assertEqual(title_soft_match("", "Anything"), 0.0)
         self.assertEqual(title_soft_match("2160p 1080p", "Anything"), 0.0)
+
+    def test_a_different_or_missing_hdr_is_never_a_full_score(self):
+        """TR30 — DV alone read as DV HDR, and no HDR at all as not stated, so
+        both scored 100% beside the release the PM named."""
+        name = 'The Paper Lantern 2024 2160p NF WEB-DL DDP5.1 {} H.265-GRP'.format
+        for a, b in (('DV HDR', 'DV'), ('DV HDR', ''), ('DV HDR', 'HDR'), ('HDR', ''),
+                     ('DV HDR', 'DV HDR10+'), ('HDR10', 'HDR10+'), ('HDR', 'HLG')):
+            for q, c in ((a, b), (b, a)):
+                score, brk = score_release_match(name(q), name(c))
+                self.assertLess(round(score, 3), 1.0, (q, c))
+                self.assertEqual(brk['hdr'], 'diff', (q, c))
+        for a, b in (('DV HDR', 'DV.HDR10'), ('DV HDR', 'HDR DoVi'), ('DV HDR10+', 'DV HDR10P'),
+                     ('HDR10+', 'HDR10Plus'), ('DV', 'Dolby Vision')):
+            score, brk = score_release_match(name(a), name(b))
+            self.assertEqual((round(score, 3), brk['hdr']), (1.0, 'same'), (a, b))
+        score, brk = score_release_match(name(''), name('SDR'))
+        self.assertEqual((round(score, 3), brk['hdr']), (1.0, ''))
 
     def test_hdr_difference_is_reported(self):
         # The classic trump: same encode chain, HDR → DV. Breakdown must flag it.

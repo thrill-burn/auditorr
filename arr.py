@@ -901,7 +901,7 @@ def match_trumped_torrent(rows, title):
     Tiered, strongest first: exact normalized match, then PM-tokens-⊆-torrent
     (both inherently can't cross episodes/groups), then a strong-overlap
     fallback for PMs whose rendering differs from the torrent name (e.g. the
-    tracker prints "DD+ 5.1" where the torrent says "DDP5.1"). The fallback is
+    torrent leaves out the episode title). The fallback is
     gated hard on the season/episode anchor, the release group, the title core
     and the year, then ranked by token overlap (≥0.6) — it tolerates cosmetic
     token differences but never a different episode, encode, or title. Used
@@ -919,7 +919,8 @@ def match_trumped_torrent(rows, title):
         return None
     t_tokens = set(target.split())
 
-    exact = next((r for r in rows if _norm_release_name(r['name']) == target), None)
+    key = _release_name_key(title)
+    exact = next((r for r in rows if _release_name_key(r['name']) == key), None)
     if exact is not None:
         return exact
 
@@ -975,6 +976,33 @@ def _norm_release_name(name):
     return re.sub(r'\s+', ' ', re.sub(r'[._]', ' ', s.lower())).strip()
 
 
+# One format, several spellings, read off a `_norm_release_name` (so `5.1` is
+# `5 1`). Only spellings that cannot mean two things: a word that tells two
+# releases apart (`repack`, `hdr`, a group) is never folded.
+_DDP_SPELLING_RE     = re.compile(r'(?<!\w)(?:ddp|dd\+|e-?ac-?3)(?![a-z])')
+_HDR10P_SPELLING_RE  = re.compile(r'(?<!\w)hdr10(?:\+|p(?:lus)?)(?!\w)')
+_FUSED_CHANNELS_RE   = re.compile(
+    r'(?<!\w)(ddpa?|dda?|ac3|aac|flac|opus|truehd|l?pcm|dts|ma)(\d \d)(?!\d)')
+_SPLIT_CODEC_RE      = re.compile(r'(?<!\w)h (?=26[45](?!\d))')
+
+
+@functools.lru_cache(maxsize=32768)
+def _release_name_key(name):
+    """What two spellings of one release name share: the test behind every
+    "exact name" (TR29).
+
+    A tracker's PM prints `DD+ 5.1` where the file it lists says `DDP5.1`.
+    Compared as text, the release the PM named was never exact, so nothing was
+    pre-selected. Still equality, never similarity: `REPACK`, a missing `HDR`
+    or another group keeps two names apart. Cached with the match features.
+    """
+    s = _norm_release_name(name)
+    s = _DDP_SPELLING_RE.sub('ddp', s)
+    s = _HDR10P_SPELLING_RE.sub('hdr10p', s)
+    s = _FUSED_CHANNELS_RE.sub(r'\1 \2', s)
+    return _SPLIT_CODEC_RE.sub('h', s)
+
+
 def match_trump_release(releases, new_title, indexer=''):
     """Find the replacement release by exact normalized title match.
 
@@ -989,12 +1017,12 @@ def match_trump_release(releases, new_title, indexer=''):
     as "Tracker1 (API) (Prowlarr)" on one instance and "Tracker1" on another, and
     exact equality fell through to the any-indexer retry.
     """
-    target = _norm_release_name(new_title)
+    target = _release_name_key(new_title)
     if not target:
         return None
     pool = [r for r in releases
             if not indexer or tracker_matches_indexer(r.get('indexer'), indexer)]
-    exact = [r for r in pool if _norm_release_name(r.get('title')) == target]
+    exact = [r for r in pool if _release_name_key(r.get('title')) == target]
     if not exact:
         return None
     return max(exact, key=lambda r: r.get('seeders') or 0)
@@ -1038,11 +1066,28 @@ def _audio_codec(name):
     return ''
 
 
+# Every HDR layer a name states. `_detect_hdr` answers with the highest one,
+# which is what a quality chip wants, but reads `DV` and `DV HDR` alike.
+_HDR_LAYER_RE = re.compile(
+    r'\b(?:(?P<dv>dolby[ -]?vision|dovi|dv)|(?P<plus>hdr10(?:\+|p(?:lus)?))'
+    r'|(?P<hlg>hlg)|(?P<hdr>hdr(?:10)?))(?!\w)')
+
+
+def _hdr_layers(norm):
+    """The HDR layers of a normalized release name as one comparable string
+    (`dv+hdr`), or '' when it states none. `HDR` and `HDR10` are one layer, and
+    HDR10+ is its own."""
+    found = {m.lastgroup for m in _HDR_LAYER_RE.finditer(norm)}
+    if 'plus' in found:
+        found.discard('hdr')
+    return '+'.join(sorted(found))
+
+
 _QUALITY_NOISE = {
     '2160p', '1080p', '1080i', '720p', '480p', '4k', 'uhd', 'sdtv',
     'web', 'dl', 'webdl', 'webrip', 'bluray', 'blu', 'ray', 'bdrip', 'brrip',
     'remux', 'hdtv', 'dvd', 'dvdrip', 'bd',
-    'hdr', 'hdr10', 'sdr', 'dv', 'dovi', 'dolby', 'vision', 'hlg', 'plus',
+    'hdr', 'hdr10', 'hdr10p', 'hdr10plus', 'sdr', 'dv', 'dovi', 'dolby', 'vision', 'hlg', 'plus',
     'atmos', 'hd', 'ma',
     'x', 'h', 'hevc', 'avc',
     'amzn', 'nf', 'dsnp', 'atvp', 'hmax', 'max', 'hulu', 'pcok', 'stan', 'ip', 'itunes',
@@ -1176,7 +1221,7 @@ def _release_match_features(name):
         'alts':   _aka_cores(norm, group),
         'res':    info['resolution'],
         'source': info['source'],
-        'hdr':    info['hdr'],
+        'hdr':    _hdr_layers(norm),
         'audio':  _audio_codec(name),
         'group':  group,
         'year':   info['year'],
@@ -1202,6 +1247,7 @@ def release_match_cache_clear():
     on a process whose memory is already the thing to watch."""
     _release_match_features.cache_clear()
     _name_tokens.cache_clear()
+    _release_name_key.cache_clear()
 
 
 _MIN_TITLE_SIM = 0.3
@@ -1279,13 +1325,14 @@ def _score_match_features(q, c):
     # capped at 1.0 instead, and an identical title alone is 1.0, so nearly every
     # same-title release read 100%: a 720p beside the 1080p the PM named was
     # 1.0 − 0.20 + 0.10 + 0.18 + 0.08, capped. A field one name doesn't state is
-    # left out of both, so it neither helps nor hurts.
+    # left out of both, so it neither helps nor hurts — except HDR (TR30): a
+    # name that states none is the SDR release, not one that forgot to say.
     best = 1.0
 
     def field(key, w_same, w_diff):
         nonlocal best
         qv, cv = q[key], c[key]
-        if not qv or not cv:
+        if not (qv and cv) and (key != 'hdr' or qv == cv):
             b[key] = ''
             return 0.0
         best += w_same
@@ -1363,8 +1410,8 @@ def rank_trumped_candidates(rows, title, indexer='', new_title=''):
     paths anyway. Each candidate carries `pm_tracker`, `exact` and
     `replacement`.
     """
-    target = _norm_release_name(title)
-    new = _norm_release_name(new_title)
+    target = _release_name_key(title)
+    new = _release_name_key(new_title)
     old_toks = _name_tokens(title)
     new_toks = _name_tokens(new_title) if new and new != target else frozenset()
     old_group, new_group = _release_group_tag(title), _release_group_tag(new_title)
@@ -1407,7 +1454,7 @@ def rank_trumped_candidates(rows, title, indexer='', new_title=''):
             continue
         scored.append((i, {
             **r, 'match_score': round(s, 3) if s > 0 else None, 'match': brk,
-            'exact': bool(target) and _norm_release_name(r.get('name')) == target,
+            'exact': bool(target) and _release_name_key(r.get('name')) == target,
             'pm_tracker': on_pm(r), 'replacement': like_new(r)}))
 
     def strength(c):
@@ -1461,12 +1508,12 @@ def rank_trump_replacements(releases, new_title, indexer='', old_titles=()):
 
     Each candidate carries `pm_tracker`, `exact` and `trumped`.
     """
-    target = _norm_release_name(new_title)
-    olds = {_norm_release_name(t) for t in old_titles or ()} - {'', target}
+    target = _release_name_key(new_title)
+    olds = {_release_name_key(t) for t in old_titles or ()} - {'', target}
     q = _release_match_features(new_title)
     rows = []
     for r in releases:
-        name = _norm_release_name(r.get('title'))
+        name = _release_name_key(r.get('title'))
         exact = bool(target) and name == target
         s, brk = _score_match_features(q, _release_match_features(r.get('title') or ''))
         rows.append({**r, 'match_score': 1.0 if exact else (round(s, 3) if s > 0 else None),
