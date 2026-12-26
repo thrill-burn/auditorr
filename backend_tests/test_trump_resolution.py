@@ -933,3 +933,40 @@ class TestPhaseOnePmTrackerFirst:
         assert scores['exact'] == 1.0 and scores['other'] < 0.8, 'a group that differs shows in the score'
         assert pick['auto'] == app.sources.registration_key(1, 'exact'), \
             "another group's release was pre-selected for deletion"
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# TR31 — the page runs on by itself, so the answers say what it has to stop for
+# ═════════════════════════════════════════════════════════════════════════════
+
+class TestOneClick:
+    PM = 'Arvel (API) (Prowlarr)'
+    NEW = 'Rel.2020.REPACK.1080p.WEB-DL-GRP'
+
+    def _find(self, rows, **extra):
+        with patch.object(app, 'db_load_config', return_value={}), \
+             patch.object(app.sources, 'list_torrents', return_value=rows):
+            return app.app.test_client().post('/api/workflows/trump/resolve_group', json={
+                'old_titles': [NAME], 'new_title': self.NEW, 'indexer': self.PM, **extra}).get_json()
+
+    def test_a_different_encode_is_suggested_and_never_called_exact(self):
+        """What the page's own stop rests on: the trumped release isn't in the
+        client, and `auto` still names the closest other one."""
+        pick = self._find([_row('other', name='Rel.2020.1080p.WEB-DL-ELSE', tracker='arvel.test')])['picks'][0]
+        assert pick['auto'] == app.sources.registration_key(1, 'other')
+        assert pick['candidates'][0]['exact'] is False
+
+    def test_a_replacement_already_in_the_client_is_named_with_its_tracker(self):
+        body = self._find([_row('old', tracker='arvel.test'),
+                           _row('new', name=self.NEW, tracker='arvel.test')])
+        assert [(h['hash'], h['pm_tracker']) for h in body['replacement_held']] == [('new', True)]
+        assert self._find([_row('old')])['replacement_held'] == []
+
+    def test_a_replacement_in_the_group_is_flagged(self):
+        """Saved onto the old release's files, it is in the group by its paths,
+        and removing the group with its files would delete it."""
+        rows = [_row('aaa', tracker='arvel.test'), _row('new', name=self.NEW, tracker='bramble.test')]
+        body = _resolve(rows=rows, paths={'aaa': [SHARED], 'new': [SHARED]},
+                        indexer=self.PM, new_title=self.NEW).get_json()
+        assert {t['hash']: (t['replacement'], t['pm_tracker']) for t in body['torrents']} == {
+            'aaa': (False, True), 'new': (True, False)}

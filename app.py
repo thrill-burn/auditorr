@@ -46,7 +46,7 @@ from state import (
     note_workflow_request_start, note_workflow_request_end, workflow_active,
 )
 from audit import run_audit_process, process_health_metrics, compute_upload_stats, compute_previous_upload, _is_not_imported_torrent, cleanup_working_set, _compute_cross_seed_stats, torrent_record_key, SCAN_ONLY_DETAILS, _is_sample_path, pending_exclusion_suggestions
-from arr import _test_arr_connection, arr_rescan, arr_search, arr_title_for_folder, fetch_arr_poster, fetch_arr_media_index_result, fetch_arr_media_index_with_roots, media_path_key, VIDEO_EXTENSIONS, queue_records_for_item, arr_year_ok, rank_arr_candidates, test_arr_connections, fetch_arr_indexers, fetch_release_matrix, season_episodes_from_name, sonarr_episodes_by_file, grab_release, normalize_arr_connections, link_base, poll_queue_until_clear, force_manual_import_by_id, force_import_files, get_arr_file_id, read_arr_file_id, parse_release_info_for_path, fetch_arr_all_titles, fetch_arr_all_titles_result, title_match_keys, title_alias_keys, with_title_aliases, compare_release_quality, parse_quality_name, parse_trump_pm, title_soft_match, release_match_cache_clear, _arr_candidate_score, rank_trump_replacements, rank_trumped_candidates, release_quality_rank, sonarr_series_episodes, arr_import_target, _release_group_tag, parse_release_info, tracker_matches_indexer
+from arr import _test_arr_connection, arr_rescan, arr_search, arr_title_for_folder, fetch_arr_poster, fetch_arr_media_index_result, fetch_arr_media_index_with_roots, media_path_key, VIDEO_EXTENSIONS, queue_records_for_item, arr_year_ok, rank_arr_candidates, test_arr_connections, fetch_arr_indexers, fetch_release_matrix, season_episodes_from_name, sonarr_episodes_by_file, grab_release, normalize_arr_connections, link_base, poll_queue_until_clear, force_manual_import_by_id, force_import_files, get_arr_file_id, read_arr_file_id, parse_release_info_for_path, fetch_arr_all_titles, fetch_arr_all_titles_result, title_match_keys, title_alias_keys, with_title_aliases, compare_release_quality, parse_quality_name, parse_trump_pm, title_soft_match, release_match_cache_clear, _arr_candidate_score, rank_trump_replacements, rank_trumped_candidates, trump_replacements_held, release_quality_rank, sonarr_series_episodes, arr_import_target, _release_group_tag, parse_release_info, tracker_matches_indexer
 from scripts import (build_cleanup_script, build_dedupe_report, build_dedupe_script,
                      dedupe_script_units, dedupe_group_count)
 from exclusions import reads_bracket_as_glob
@@ -3254,7 +3254,7 @@ def _trump_find_arr_item(cfg, parsed, titles=None, name=''):
 # Client paths `search_release` will stat for one group. A season pack is a few
 # dozen; this only bounds what a request can make the container stat.
 _TRUMP_GROUP_PATHS_MAX = 2000
-# Names of the releases being removed, which step 3 marks among the arr's
+# Names of the releases being removed, which the search marks among the arr's
 # results — the PM's titles plus the group's torrent names.
 _TRUMP_OLD_TITLES_MAX = 200
 
@@ -3620,14 +3620,14 @@ def workflows_trump_resolve_group():
 
     Two phases on one endpoint. **Phase 1** (no `seed_hashes`): for each old
     title, every torrent that clears the title gate, the PM's tracker's first
-    (`status: needs_pick`, `rank_trumped_candidates`, TR20) — a confident match
-    is pre-selected, but the user always confirms before anything is expanded or
-    deleted. Soft matching can mis-rank a PM whose rendering differs from the
-    torrent name, so a list the user vets beats a single guess. `new_title` is
-    optional and keeps a replacement already in the client from being
-    pre-selected for deletion. **Phase 2** (with `seed_hashes`):
-    take the confirmed seeds and expand each into its cross-seed group — every
-    torrent with the same payload size that shares ≥1 content file path. Audit
+    (`status: needs_pick`, `rank_trumped_candidates`, TR20), the best one named
+    by `auto`. **`auto` is a suggestion, not a match**: with the trumped release
+    not in the client it is the closest other release of the title. The page
+    goes on by itself only where that candidate is `exact` (TR31) and asks
+    otherwise. `new_title` is optional and keeps a replacement already in the
+    client from being suggested for deletion; `replacement_held` lists those
+    that are there. **Phase 2** (with `seed_hashes`): take the seeds and expand
+    each into its cross-seed group, by shared file paths alone (TR2). Audit
     records keep one hash per path, so siblings are enumerated live from the
     client, not from records.
     """
@@ -3662,11 +3662,13 @@ def workflows_trump_resolve_group():
                     'auto':       _reg(auto) if auto is not None else None,
                     'candidates': [_trump_pick_row(c) for c in ranked],
                 })
+            held = [_trump_pick_row(r)
+                    for r in trump_replacements_held(rows, new_title, old_titles, indexer)]
         finally:
             # Every title after the first re-reads the same names from the cache
             # (TR11); nothing needs them once the request is answered.
             release_match_cache_clear()
-        return jsonify({"status": "needs_pick", "picks": picks})
+        return jsonify({"status": "needs_pick", "picks": picks, "replacement_held": held})
 
     # Phase 2 — expand the confirmed seeds into their full cross-seed groups.
     # A failed instance has already refused above, deliberately *not* as
@@ -3702,6 +3704,13 @@ def workflows_trump_resolve_group():
         g['seeding_time']   = det.get('seeding_time')
         g['tracker_health'] = det.get('tracker_health', 'unknown')
         g['tracker_msg']    = det.get('tracker_msg', '')
+        g['pm_tracker']     = bool(indexer) and tracker_matches_indexer(g.get('tracker') or '', indexer)
+    # The replacement sharing the old release's files is in the group by its
+    # paths, and a removal with files would delete it (TR31). The page has no
+    # picker step between this answer and its button, so it's told outright.
+    held = {_reg(r) for r in trump_replacements_held(group, new_title, old_titles)}
+    for g in group:
+        g['replacement'] = g['reg'] in held
     group.sort(key=lambda g: g['name'])
     return jsonify({
         "status":           "success",
@@ -3908,7 +3917,7 @@ def _trump_reverify(cfg, items, data, seen=None):
 
     A failed instance or an unusable seed listing is a 502, never a partial:
     those are not narrowed answers but missing ones. Seeds are the posted
-    `seed_hashes` (the torrents the user confirmed in step 2) when they are part
+    `seed_hashes` (the torrents the group was built from) when they are part
     of the posted set, else every posted registration — with the confirmed
     seeds, a member that stopped sharing the payload drops out and is caught as
     shrunk. Membership is compared by **registration key** (S05): the same
@@ -3952,7 +3961,7 @@ def _trump_reverify(cfg, items, data, seen=None):
         return {
             "status": "error", "code": "group_changed", "added": added, "missing": missing,
             "message": f"The cross-seed group changed since you confirmed it — {' and '.join(parts)}. "
-                       "Nothing was removed. Go back to step 2 and confirm the group again.",
+                       "Nothing was grabbed or removed. Check the group again before removing it.",
         }, 409
 
     if res['partial'] and not data.get('acknowledge_partial'):
@@ -4030,7 +4039,7 @@ def workflows_trump_execute():
     grabs through the arr deep link. **With no `hashes`, this is a grab** (TR4),
     and needs no ALLOW_CLIENT_DELETE: the flag gates the *removal*, not the
     request. It used to gate everything, so in the default configuration a user
-    could run all four steps, watch the wizard find the exact release, and get
+    could run the whole page, watch it find the exact release, and get
     a 403 — while Backfill grabs freely, because grabbing is not destructive.
 
     **Grab first, then remove** — the user's decision 3 (a), 2026-09-15. The

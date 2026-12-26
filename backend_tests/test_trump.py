@@ -6,14 +6,14 @@ from arr import (
     parse_trump_pm, match_trump_release, match_trumped_torrent, _norm_release_name, _release_name_key,
     rank_release_matches, score_release_match, _audio_codec, title_soft_match,
     indexer_key, tracker_matches_indexer, _release_group_tag, _release_match_features,
-    rank_trump_replacements, rank_trumped_candidates, _title_core_tokens,
+    rank_trump_replacements, rank_trumped_candidates, trump_replacements_held, _title_core_tokens,
 )
 
 
 class TrumpReplacementRankingTests(unittest.TestCase):
-    """Step 3: the replacement on the tracker that sent the PM is the one to grab
-    — first, and pre-selected — with another tracker's copy the cross-seed edge
-    case. Asked for by the user, 2026-09-13. Fixtures from a real PM (QA-5)."""
+    """The replacement on the tracker that sent the PM is the one to grab
+    — first, and pre-selected — and another tracker's copy never is (TR31).
+    Fixtures from a real PM (QA-5)."""
 
     NEW = "Monsoon Front 1979 Theatrical REPACK 2160p UHD BluRay TrueHD 7.1 Atmos DV HDR x265-ATELiER"
     OLD = "Monsoon Front 1979 Theatrical 2160p UHD BluRay TrueHD 7.1 Atmos DV HDR x265-ATELiER"
@@ -37,7 +37,7 @@ class TrumpReplacementRankingTests(unittest.TestCase):
         rels = [{'guid': 'old', 'title': self.OLD, 'indexer': 'Arvel', 'seeders': 200},
                 {'guid': 'new', 'title': self.NEW, 'indexer': 'Bramble', 'seeders': 5}]
         release, cands = rank_trump_replacements(rels, self.NEW, self.PM, [self.OLD])
-        self.assertEqual(release['guid'], 'new')
+        self.assertIsNone(release)
         self.assertEqual([c['guid'] for c in cands], ['new', 'old'])
         self.assertFalse(cands[0]['pm_tracker'])
         self.assertEqual([c['trumped'] for c in cands], [False, True])
@@ -52,11 +52,12 @@ class TrumpReplacementRankingTests(unittest.TestCase):
         self.assertIsNone(release)
         self.assertEqual(len(cands), 2)
 
-    def test_with_no_pm_tracker_the_exact_release_still_leads(self):
+    def test_with_no_pm_tracker_the_exact_release_leads_and_is_not_chosen(self):
         rels = [{'guid': 'old', 'title': self.OLD, 'indexer': 'X', 'seeders': 200},
                 {'guid': 'new', 'title': self.NEW, 'indexer': 'Y', 'seeders': 5}]
         release, cands = rank_trump_replacements(rels, self.NEW)
-        self.assertEqual((release['guid'], cands[0]['guid']), ('new', 'new'))
+        self.assertIsNone(release, 'nothing says it is on the tracker that sent the PM')
+        self.assertEqual(cands[0]['guid'], 'new')
         self.assertFalse(any(c['pm_tracker'] for c in cands))
 
     def test_no_exact_release_means_nothing_is_preselected(self):
@@ -67,7 +68,7 @@ class TrumpReplacementRankingTests(unittest.TestCase):
 
 
 class TrumpReleaseBrowseTests(unittest.TestCase):
-    """TR19 — step 3 lists every release the arr returned, the PM's tracker
+    """TR19 — the search lists every release the arr returned, the PM's tracker
     first. Fixtures from two of the user's PMs (2026-09-28): an anime film the
     PM's tracker lists group-first, and a REPACK Radarr lists by file name."""
 
@@ -158,10 +159,14 @@ class TrumpReleaseBrowseTests(unittest.TestCase):
         self.assertIsNone(release)
         self.assertEqual([c['guid'] for c in cands], ['kam', 'else'])
 
-    def test_an_exact_copy_elsewhere_is_chosen_when_the_pm_tracker_has_nothing(self):
+    def test_an_exact_copy_elsewhere_is_never_chosen(self):
+        """TR31. A trump happens on one tracker: a replacement it doesn't list
+        means the tracker or the name is wrong. It was chosen until the page
+        ran the searches by itself, with one click left between it and a grab."""
         rels = [{'guid': 'else', 'title': self.NEW, 'indexer': 'Bramble', 'seeders': 90}]
-        release, _ = rank_trump_replacements(rels, self.NEW, self.PM, [self.OLD])
-        self.assertEqual(release['guid'], 'else')
+        release, cands = rank_trump_replacements(rels, self.NEW, self.PM, [self.OLD])
+        self.assertIsNone(release)
+        self.assertTrue(cands[0]['exact'], 'still listed, and said to be the exact name')
 
     def test_the_new_name_is_never_marked_trumped(self):
         """A replacement already saved onto the old paths joins the group, and
@@ -170,6 +175,28 @@ class TrumpReleaseBrowseTests(unittest.TestCase):
         release, cands = rank_trump_replacements(rels, self.NEW, self.PM, [self.OLD, self.NEW])
         self.assertEqual(release['guid'], 'new')
         self.assertFalse(cands[0]['trumped'])
+
+
+class ReplacementHeldTests(unittest.TestCase):
+    """TR31 — the replacement already in the client, which stops the grab."""
+
+    OLD = 'Late Summer 1991 1080p BluRay DD+ 5.1 x264-GRP'
+    NEW = 'Late Summer 1991 REPACK 1080p BluRay DD+ 5.1 x264-GRP'
+
+    def _held(self, names, new=None, olds=None):
+        rows = [{'hash': str(i), 'name': n, 'tracker': t} for i, (n, t) in enumerate(names)]
+        return trump_replacements_held(rows, new or self.NEW, olds or [self.OLD], 'Arvel (API) (Prowlarr)')
+
+    def test_only_the_exact_name_and_the_pm_tracker_first(self):
+        held = self._held([(self.OLD, 'arvel.test'),
+                           ('Late.Summer.1991.REPACK.1080p.BluRay.DDP5.1.x264-GRP.mkv', 'bramble.test'),
+                           (self.NEW, 'arvel.test'),
+                           (self.NEW.replace('GRP', 'OTHER'), 'arvel.test')])
+        self.assertEqual([(h['hash'], h['pm_tracker']) for h in held], [('2', True), ('1', False)])
+
+    def test_a_release_replaced_under_its_own_name_is_not_called_held(self):
+        self.assertEqual(self._held([(self.OLD, 'arvel.test')], new=self.OLD), [])
+        self.assertEqual(self._held([(self.OLD, 'arvel.test')], new=' '), [])
 
 
 class ReleaseNameSpellingTests(unittest.TestCase):
@@ -209,7 +236,7 @@ class ReleaseNameSpellingTests(unittest.TestCase):
 
 
 class TrumpedCandidatesTests(unittest.TestCase):
-    """TR20 — step 2's picker: every client torrent that clears the title gate,
+    """TR20 — the torrent picker: every client torrent that clears the title gate,
     the PM's tracker first, and never the replacement pre-selected for deletion.
     Asked for by the user, 2026-09-28: "PMs tracker should always lead"."""
 
@@ -827,7 +854,7 @@ class MetadataBlockNameTests(unittest.TestCase):
     """TR26 — a tracker that names a release `Title (Year) (…metadata… - Encoder
     GRP)`. The PM spells the same release scene-style, and the encoder, the
     language and the group were title words, so a one-word title shared 1 of 4
-    words, under the gate, and step 2 found no torrent."""
+    words, under the gate, and the page found no torrent."""
 
     PM = 'Lantern 1962 2160p UHD BluRay DD+ 5.1 DV HDR x265-GRP'
     NEW = 'Lantern 1962 Hybrid 2160p UHD BluRay FLAC 1.0 DV HDR10+ x265-OTHER'

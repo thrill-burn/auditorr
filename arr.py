@@ -1158,7 +1158,7 @@ def _title_core_tokens(norm, group=''):
     **A bracketed metadata block ends the title** (TR26). `Lantern (1962)
     (2160p UHD BluRay x265 DV HDR DDP 5.1 English - Wisp GRP)` kept
     `english`, `wisp` and `grp`, so the PM's scene-style name shared 1 of 4
-    words, under the gate, and step 2 found no torrent. What follows the block
+    words, under the gate, and the page found no torrent. What follows the block
     is metadata too (`…- JBENT)[TAoE]`'s group, a checksum, `[REPACK]`). The
     cut is at the first such block with a title before it, so a leading
     `[1080p]` is skipped, and a name with none keeps the whole-name reading.
@@ -1380,12 +1380,12 @@ def rank_release_matches(items, query, name_key='name', limit=8, min_score=0.0):
 
 
 def rank_trumped_candidates(rows, title, indexer='', new_title=''):
-    """(auto, candidates) — Trumped step 2's picker for one trumped title:
+    """(auto, candidates) — Trumped's torrent picker for one trumped title:
     every client torrent that clears the title gate, **the PM's tracker first**
     (TR20).
 
     The trumped registration is the one on the tracker that sent the PM, so its
-    torrents lead whatever another tracker's scored — the rule step 3 follows
+    torrents lead whatever another tracker's scored — the rule the releases follow
     (TR19). Within it, then within the rest: the pre-selected torrent, the
     exact name, then by score, then fewer disagreeing fields, then the client's
     order. Nothing that clears the gate is cut. This was the eight
@@ -1475,7 +1475,7 @@ def rank_trumped_candidates(rows, title, indexer='', new_title=''):
 
 
 def rank_trump_replacements(releases, new_title, indexer='', old_titles=()):
-    """(release, candidates) — Trumped step 3: **every** release the arr
+    """(release, candidates) — Trumped's replacement: **every** release the arr
     returned, in the order the page shows them.
 
     **The tracker that sent the PM comes first, whole.** Its copy of the
@@ -1500,11 +1500,10 @@ def rank_trump_replacements(releases, new_title, indexer='', old_titles=()):
     replaces a release with its own REPACK scores the trumped original — still
     cached on an indexer — exactly as high as the replacement, and another
     spelling of the same release scores 1.0 as well. `release` is the exact
-    name on the PM's tracker; else the exact name anywhere **only when the PM's
-    tracker returned nothing else** — if it lists anything, a near match there
-    may be the replacement under its own spelling, and pre-selecting another
-    tracker's copy would give up the freeleech for a cross-seed. With no
-    indexer named, the exact name anywhere. Else None.
+    name **on the PM's tracker**, else None (TR31): a trump happens on one
+    tracker, so a replacement that tracker doesn't list means the tracker or
+    the name is wrong, and another tracker's copy is no answer to it. That
+    holds with no indexer named too, since nothing says which tracker it is.
 
     Each candidate carries `pm_tracker`, `exact` and `trumped`.
     """
@@ -1526,10 +1525,25 @@ def rank_trump_replacements(releases, new_title, indexer='', old_titles=()):
                 -(r['match_score'] or 0), diffs, -(r.get('seeders') or 0))
 
     rows.sort(key=_key)
-    release = next((r for r in rows if r['exact'] and r['pm_tracker']), None)
-    if release is None and not any(r['pm_tracker'] and not r['trumped'] for r in rows):
-        release = next((r for r in rows if r['exact']), None)
-    return release, rows
+    return next((r for r in rows if r['exact'] and r['pm_tracker']), None), rows
+
+
+def trump_replacements_held(rows, new_title, old_titles=(), indexer=''):
+    """The client torrents that already are the replacement (TR31), by exact
+    name, each a shallow copy with `pm_tracker`; the PM's tracker's first.
+
+    Exact only: a REPACK and its original score the same, and "you already have
+    it" is what stops the grab. A new name that is also one of the old ones (a
+    tracker replacing a release under its own name) says nothing about which
+    torrent is which, so it finds none.
+    """
+    target = _release_name_key(new_title)
+    if not target or target in {_release_name_key(t) for t in old_titles or ()}:
+        return []
+    held = [{**r, 'exact': True, 'replacement': True,
+             'pm_tracker': bool(indexer) and tracker_matches_indexer(r.get('tracker') or '', indexer)}
+            for r in rows if _release_name_key(r.get('name')) == target]
+    return sorted(held, key=lambda r: not r['pm_tracker'])
 
 
 def title_soft_match(query_title, candidate_title):

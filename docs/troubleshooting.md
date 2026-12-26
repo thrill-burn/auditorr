@@ -242,7 +242,7 @@ doesn't scan. Stopped torrents aren't counted.
 
 ## A torrent is registered on more than one qui instance
 
-**Symptom:** removing a torrent in Triage, or confirming a group in Trumped, says
+**Symptom:** removing a torrent in Triage, or finding a group in Trumped, says
 *registered on more than one instance* and names them, and nothing happens.
 
 The same torrent can be added to two qui instances — two clients seeding it, or

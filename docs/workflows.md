@@ -976,50 +976,72 @@ release has been replaced; the manual version of this is finding every
 cross-seed of the old release, removing them all, and searching for the new one
 by hand.
 
-It takes four steps:
+Paste the PM, pick the tracker that sent it, and press **Find torrents &
+replacement**. auditorr then does the looking in one go and shows you the whole
+swap on one card, with one button to carry it out. Nothing is grabbed or removed
+until you press that button.
 
-1. **Paste the PM** and pick the tracker that sent it (optional; its torrents
-   and its copy of the replacement come first), then **Find matching torrents**.
-   auditorr reads the old and new release names out of the PM and looks for the
-   old one in your client. The names stay on the page, and you can correct them
-   and search again. If it can't find both names in the PM, it shows the two
-   fields for you to fill in. **Enter titles manually** goes straight to them.
-2. **Confirm the group.** auditorr queries your client live for torrents
-   matching the old release and lists every one that shares its title, the PM's
-   tracker's first. The closest match is pre-selected, on the PM's tracker
-   unless another tracker holds a clearly closer name. A torrent named like the
-   replacement — a REPACK you've already grabbed, say — is listed last and never
-   pre-selected. You confirm which are really yours before anything is touched.
-   **Confirm & find replacement** expands each confirmed torrent into every
+1. **It reads the PM** for the old and new release names. They stay on the page,
+   and you can correct them and search again. If it can't find both, it shows the
+   two fields for you to fill in. **Enter titles manually** goes straight to them.
+2. **It finds the old release in your client**, live, and expands it into every
    torrent sharing its files, followed all the way through — a torrent sharing
-   files with a cross-seed is in the group too. That is the whole set that has
-   to go together. The same click starts step 3's search; nothing is removed
-   until step 4. **Change selection** goes back to the picks.
-3. **Pick the replacement.** auditorr finds the Sonarr/Radarr entry from the
-   files the group is hardlinked to, falling back to the new release's name,
-   and searches it. The exact replacement on the PM's tracker is shown as
-   **Grab this one**, and every other release it found is folded under it.
-   Without an exact match nothing is picked for you. Every torrent release is
-   listed, the PM's tracker's first, because trackers often spell a name their
-   own way (`[Group] Title (BD 1080p…)`). Usenet releases are left out: a scene
-   release often has the exact same name there, and grabbing it would remove
-   your torrent without putting a seed back. Long lists get a filter box, and a release
-   named like the one you're removing is listed last. If a second
-   Sonarr/Radarr instance also holds the group's files (a 4K Radarr beside your
-   main one, say), this step says so — `on Radarr · also Radarr 4K` — naming the
-   instance the search and the grab go to.
-4. **Execute.** The replacement is grabbed through Sonarr/Radarr **first**, and
-   the old group is removed via the client only once the arr has accepted it —
-   so a grab that fails leaves your files exactly where they were. auditorr then
-   follows the download into your library — it shows up in the **Import Jobs**
-   panel at the bottom right, like a Backfill grab — and re-audits once it
-   actually imports. Every step is reported: if the grab succeeds and the
-   removal doesn't, you're told the replacement is on its way and the old
-   torrents are still in your client. **Trump another** under the result takes
-   you back to an empty PM box for the next one, while Import Jobs keeps
-   following the last grab.
+   files with a cross-seed is in the group too. That is the whole set that has to
+   go together, listed under **Removing**.
+3. **It searches Sonarr/Radarr for the replacement**, finding the title from the
+   files the group is hardlinked to and falling back to the new release's name.
+   The exact release on the PM's tracker is picked for you, under **Grabbing**.
 
-### What the confirm step tells you
+Then **Grab replacement + remove N torrents** does the swap. The replacement is
+grabbed through Sonarr/Radarr **first**, and the old group is removed via the
+client only once the arr has accepted it — so a grab that fails leaves your files
+exactly where they were. auditorr follows the download into your library — it
+shows up in the **Import Jobs** panel at the bottom right, like a Backfill grab —
+and re-audits once it actually imports. Every step is reported: if the grab
+succeeds and the removal doesn't, you're told the replacement is on its way and
+the old torrents are still in your client. **Trump another** under the result
+takes you back to an empty PM box for the next one, while Import Jobs keeps
+following the last grab.
+
+### When it stops to ask
+
+- **No torrent has the exact name in the PM.** Only an exact name goes on by
+  itself, though spellings of one format (`DD+ 5.1`, `DDP5.1`) count as the same.
+  Otherwise auditorr lists every torrent of that title, the PM's tracker's first,
+  with the closest selected for you to check: it can be a different encode you'd
+  rather keep. A torrent named like the replacement — a REPACK you've already
+  grabbed, say — is listed last and never selected. The replacement is searched
+  for once you've settled the torrents.
+- **No release has the exact name on the PM's tracker.** Nothing is picked, and
+  every torrent release found is listed, that tracker's first, because trackers
+  often spell a name their own way (`[Group] Title (BD 1080p…)`). A copy on
+  another tracker is never picked for you, since it wouldn't replace yours where
+  it was trumped; pick one and the page says so. Usenet releases are left out: a
+  scene release often has the exact same name there, and grabbing it would remove
+  your torrent without putting a seed back.
+- **Sonarr/Radarr has two answers for the title.** If the files point to one
+  title and the new name to another, you choose which to search.
+
+Some of the PM's releases not being in your client doesn't stop it: the page says
+*Found 6 of the 8 trumped releases*, names the others, and carries on with the
+rest. If none are there, there's nothing to remove and it offers the grab alone.
+If the replacement is already in your client on the PM's tracker, it's the other
+way round: nothing to grab, and the button only removes the old torrents.
+
+If the tracker isn't one of your Sonarr/Radarr indexers, pick **Not in this
+list**. The torrents are found the same way, and you choose the release yourself.
+
+### Changing what it picked
+
+**Change** beside *Removing* opens the torrents it found, and picking others
+finds their group and searches again. Under *Grabbing*, every other release is
+folded under the pick, with a filter box when the list is long, and **Don't
+grab** leaves only the removal. Editing a name or the tracker clears the card so
+you can search again. If a second Sonarr/Radarr instance also holds the group's
+files (a 4K Radarr beside your main one, say), the page says so — `on Radarr ·
+also Radarr 4K` — naming the instance the search and the grab go to.
+
+### What to check before you press it
 
 - **Library link.** For each torrent: **✓ linked** — a link to its files exists
   outside the group, normally your library copy, so it survives the removal;
@@ -1042,11 +1064,12 @@ It takes four steps:
 Right before deleting, auditorr resolves the group **again** — and once more
 after the grab, because a replacement saved onto the same files joins the group,
 and removing it with its files would delete the replacement. If a torrent has
-gone, stopped sharing the files, or joined the group since you confirmed it,
-nothing is removed and you're told the old torrents are still in your client.
+gone, stopped sharing the files, or joined the group since the page showed it,
+nothing is removed. If that happens before the grab, nothing is grabbed either,
+and the page shows the group as it is now for you to look at again.
 
-Clicking **Execute** twice, or retrying a request that never answered, runs the
-swap once: the page stamps each confirmation with an id, and the server replays
+Pressing the button twice, or retrying a request that never answered, runs the
+swap once: the page stamps each press with an id, and the server replays
 the first answer instead of grabbing a second copy.
 
 **Grab only** works without
@@ -1061,8 +1084,8 @@ missed.
 <p><img src="workflow-trumped.png" alt="Trumped workflow" width="100%" /></p>
 
 **Matching never silently guesses.** Release names in PMs drift from the real
-thing — `DD+ 5.1` versus `DDP5.1` — so instead of picking one and hoping,
-auditorr ranks candidates and asks. Two titles must genuinely overlap, and the
+thing, so unless a name is exact auditorr ranks the candidates and asks instead of
+picking one and hoping. Two titles must genuinely overlap, and the
 year and season/episode must agree, before quality or release group are even
 considered. When nothing genuinely matches, the list is **empty** and you get a
 deep link into Sonarr/Radarr to do it manually — never a confident wrong answer.

@@ -121,10 +121,11 @@ replaces copies with hardlinks, verified with `cmp` before linking.
 ### Trumped
 
 Automates the private-tracker trump swap. Paste the tracker's "this release has
-been trumped" PM; auditorr parses the old and new release names, finds the
-entire hardlink group (every cross-seed of the old content), grabs the exact
-replacement through Sonarr / Radarr, and only then removes the old group from the
-client with its files — wizard-style, confirmed at every step.
+been trumped" PM and pick the tracker; auditorr parses the old and new release
+names, finds the entire hardlink group (every cross-seed of the old content) and
+the exact replacement on that tracker, and shows you the whole swap. One button
+then grabs the replacement through Sonarr / Radarr, and only after that removes
+the old group from the client with its files.
 
 <p>
   <a href="docs/workflow-trumped.png"><img src="docs/workflow-trumped.png" alt="Trumped workflow" width="100%" /></a>
