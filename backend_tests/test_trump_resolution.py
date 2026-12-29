@@ -445,6 +445,66 @@ class TestGrabWithoutDeleting:
         assert resp.status_code == 200
         m.grab.assert_called_once()
 
+    # TR33: a finished download the arr won't import stays in its queue for good.
+    NEW = {**RELEASE, 'release': {'guid': 'g-1', 'indexer_id': 3, 'title': 'Rel 2020 2160p DD+ 5.1-NEW'}}
+
+    @staticmethod
+    def _parked(title, did='F00D', state='importBlocked'):
+        return {'title': title, 'downloadId': did, 'trackedDownloadState': state}
+
+    def test_another_release_the_arr_wont_import_does_not_refuse_the_swap(self):
+        for state in ('importBlocked', 'importPending'):
+            resp, m = _execute(dict(self.NEW, hashes=_items('aaa', 'bbb', 'ccc'), seed_hashes=['aaa']),
+                               queue=[self._parked('Rel.2020.1080p-OTHER.mkv', state=state)])
+            assert resp.status_code == 200, state
+            m.grab.assert_called_once()
+            m.remove.assert_called_once()
+
+    def test_the_torrent_being_removed_does_not_refuse_its_own_swap(self):
+        queue = [self._parked('Rel.2020.2160p-OLD.mkv', did='AAA', state='downloading')]
+        resp, m = _execute(dict(self.NEW, hashes=_items('aaa', 'bbb', 'ccc'), seed_hashes=['aaa']), queue=queue)
+        assert resp.status_code == 200
+        m.grab.assert_called_once()
+
+    def test_what_could_be_the_replacement_still_refuses(self):
+        same_hash = dict(self.NEW, release={**self.NEW['release'], 'info_hash': 'f00d'})
+        for why, body, record in (
+                ('the replacement, its import held', self.NEW, self._parked('Rel.2020.2160p.DDP5.1-NEW.mkv')),
+                ('its hash under another name', same_hash, self._parked('Rel.2020.1080p-OTHER.mkv')),
+                ('another release on its way', self.NEW, self._parked('Rel.2020.1080p-OTHER.mkv', state='downloading')),
+                ('no title posted', RELEASE, self._parked('Rel.2020.1080p-OTHER.mkv')),
+                ('no title in the queue', self.NEW, self._parked(None)),
+                ('no download id', self.NEW, self._parked('Rel.2020.1080p-OTHER.mkv', did=None))):
+            resp, m = _execute(dict(body), queue=[record])
+            assert resp.status_code == 409, why
+            assert resp.get_json()['code'] == 'already_queued', why
+            m.grab.assert_not_called()
+
+    def test_the_import_watch_is_told_what_was_already_queued(self):
+        """With no info hash the watch follows any download of the movie, and for
+        the minute before the arr lists the new one the leftover is the only one
+        there: finished, waiting, and force-imported over the library."""
+        queue = [self._parked('Rel.2020.1080p-OTHER.mkv')]
+        for force in (False, True):
+            with patch.object(app, '_start_import_watch', return_value='job') as watch:
+                resp, _m = _execute(dict(self.NEW, force=force), queue=queue)
+            assert resp.status_code == 200
+            assert watch.call_args.kwargs['ignore_ids'] == {'F00D'}, force
+
+    def test_an_ignored_download_is_never_this_grab(self):
+        import arr
+        old, new = self._parked('OTHER'), self._parked('NEW', did='BEEF', state='downloading')
+        assert arr.correlate_queue_records([old, new], ignore_ids={'F00D'}) == [new]
+        assert arr.correlate_queue_records([old], ignore_ids={'f00d'}) == []
+        assert arr.correlate_queue_records([old, new]) == [old, new]
+
+        cfg = {'ARR_CONNECTIONS': [{'id': 'r1', 'service': 'radarr', 'name': 'R', 'base_url': 'http://r', 'api_key': 'k'}]}
+        with patch.object(arr, '_read_queue', return_value=[old]), patch.object(arr.time, 'sleep'):
+            held = arr.poll_queue_until_clear(cfg, 'radarr', 'r1', 7)
+            skipped = arr.poll_queue_until_clear(cfg, 'radarr', 'r1', 7, ignore_ids={'F00D'})
+        assert held['outcome'] == 'import_pending'
+        assert skipped['outcome'] == 'unobserved'
+
     def test_a_sonarr_queue_check_asks_about_the_replaced_episodes_only(self):
         """CODE_REVIEW_2026-09-27 CR8 (TRUMPED TR23). The page sends neither a
         season nor episode ids, so the check fell back to any entry on the

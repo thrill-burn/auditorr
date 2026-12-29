@@ -670,7 +670,7 @@ export default function Trumped({ onNavigate, initialOldTitle, triageDeadSeeds }
         seed_hashes: remove ? group.seed_hashes : undefined,
         acknowledge_partial: remove && ackPartial,
         acknowledge_only_copy: remove && ackOnlyCopy,
-        release: choice ? { guid: choice.guid, indexer_id: choice.indexer_id,
+        release: choice ? { guid: choice.guid, indexer_id: choice.indexer_id, title: choice.title,
                             info_hash: choice.info_hash || undefined } : null,
         service: search?.service,
         connection_id: search?.connection_id,
@@ -701,9 +701,9 @@ export default function Trumped({ onNavigate, initialOldTitle, triageDeadSeeds }
       // all keeps its id, which is what makes a retry safe.
       if (e.data) operationRef.current = null
       if (e.code === 'registration_ambiguous') {
-        setAmbiguity(e.data)
+        setOnlyCopy(null); setAmbiguity(e.data)
       } else if (e.code === 'only_copy') {
-        setOnlyCopy(e.data)
+        setOnlyCopy({ ...e.data, force })
       } else if (e.code === 'group_changed') {
         // Shown again as it is now, for a new confirmation: the message stays
         // over it, and nothing is removed until the button is pressed again.
@@ -716,13 +716,23 @@ export default function Trumped({ onNavigate, initialOldTitle, triageDeadSeeds }
         setGroup(g => g && { ...g, partial: true, unknown_listings: e.data?.unknown_listings, prefilter: e.data?.prefilter })
         setError(e.message)
       } else if (e.code === 'already_queued') {
-        setOnlyCopy(null); setQueued({ message: e.message, remove })
+        // What was already agreed to goes with it: without the only-copy answer,
+        // "Grab anyway" was asked for it again, and that answer dropped `force`,
+        // so the two refusals took turns for good (TR33).
+        setOnlyCopy(null); setQueued({ message: e.message, remove, ackOnlyCopy })
       } else {
-        setError(e.message)
+        setOnlyCopy(null); setError(e.message)
       }
     }
     setBusy(null)
   }
+
+  // The button is always on screen and a refusal isn't: it lands at the top of
+  // the page or under the last list, so it is brought to the reader.
+  const errorRef  = useRef(null)
+  const queuedRef = useRef(null)
+  useEffect(() => { if (error) errorRef.current?.scrollIntoView({ block: 'nearest' }) }, [error])
+  useEffect(() => { if (queued) queuedRef.current?.scrollIntoView({ block: 'center' }) }, [queued])
 
   const handleRemove = () => {
     const only = group.torrents.filter(t => t.hardlinked === false)
@@ -833,7 +843,7 @@ export default function Trumped({ onNavigate, initialOldTitle, triageDeadSeeds }
         </div>
       </div>
 
-      <WorkflowError message={error} />
+      {error && <div ref={errorRef}><WorkflowError message={error} /></div>}
       <RegistrationWarning refusal={ambiguity} />
 
       {picks && (
@@ -1067,13 +1077,15 @@ export default function Trumped({ onNavigate, initialOldTitle, triageDeadSeeds }
         </WorkflowWarning>
       )}
       {queued && (
-        <WorkflowWarning>
-          <div>{queued.message}</div>
-          <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
-            <Button onClick={() => handleExecute({ remove: queued.remove, force: true })} disabled={busy != null}>Grab anyway</Button>
-            <Button onClick={() => { setChoice(null); setQueued(null) }} disabled={busy != null}>Don’t grab</Button>
-          </div>
-        </WorkflowWarning>
+        <div ref={queuedRef}>
+          <WorkflowWarning>
+            <div>{queued.message}</div>
+            <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+              <Button onClick={() => handleExecute({ remove: queued.remove, ackOnlyCopy: queued.ackOnlyCopy, force: true })} disabled={busy != null}>Grab anyway</Button>
+              <Button onClick={() => { setChoice(null); setQueued(null) }} disabled={busy != null}>Don’t grab</Button>
+            </div>
+          </WorkflowWarning>
+        </div>
       )}
 
       {/* The one click. It waits, and says for what, rather than offering a
@@ -1102,7 +1114,7 @@ export default function Trumped({ onNavigate, initialOldTitle, triageDeadSeeds }
       {onlyCopy && (
         <OnlyCopyModal info={onlyCopy} clientName={clientName} busy={busy === 'execute'}
           onCancel={() => setOnlyCopy(null)}
-          onConfirm={() => handleExecute({ remove: true, ackOnlyCopy: true })} />
+          onConfirm={() => handleExecute({ remove: true, ackOnlyCopy: true, force: onlyCopy.force })} />
       )}
       <SpinKeyframes />
     </WorkflowPage>

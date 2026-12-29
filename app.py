@@ -46,7 +46,7 @@ from state import (
     note_workflow_request_start, note_workflow_request_end, workflow_active,
 )
 from audit import run_audit_process, process_health_metrics, compute_upload_stats, compute_previous_upload, _is_not_imported_torrent, cleanup_working_set, _compute_cross_seed_stats, torrent_record_key, SCAN_ONLY_DETAILS, _is_sample_path, pending_exclusion_suggestions
-from arr import _test_arr_connection, arr_rescan, arr_search, arr_title_for_folder, fetch_arr_poster, fetch_arr_media_index_result, fetch_arr_media_index_with_roots, media_path_key, VIDEO_EXTENSIONS, queue_records_for_item, arr_year_ok, rank_arr_candidates, test_arr_connections, fetch_arr_indexers, fetch_release_matrix, season_episodes_from_name, sonarr_episodes_by_file, grab_release, normalize_arr_connections, link_base, poll_queue_until_clear, force_manual_import_by_id, force_import_files, get_arr_file_id, read_arr_file_id, parse_release_info_for_path, fetch_arr_all_titles, fetch_arr_all_titles_result, title_match_keys, title_alias_keys, with_title_aliases, compare_release_quality, parse_quality_name, parse_trump_pm, title_soft_match, release_match_cache_clear, _arr_candidate_score, rank_trump_replacements, rank_trumped_candidates, trump_replacements_held, release_quality_rank, sonarr_series_episodes, arr_import_target, _release_group_tag, parse_release_info, tracker_matches_indexer
+from arr import _test_arr_connection, arr_rescan, arr_search, arr_title_for_folder, fetch_arr_poster, fetch_arr_media_index_result, fetch_arr_media_index_with_roots, media_path_key, VIDEO_EXTENSIONS, queue_records_for_item, queue_record_waiting, arr_year_ok, rank_arr_candidates, test_arr_connections, fetch_arr_indexers, fetch_release_matrix, season_episodes_from_name, sonarr_episodes_by_file, grab_release, normalize_arr_connections, link_base, poll_queue_until_clear, force_manual_import_by_id, force_import_files, get_arr_file_id, read_arr_file_id, parse_release_info_for_path, fetch_arr_all_titles, fetch_arr_all_titles_result, title_match_keys, title_alias_keys, with_title_aliases, compare_release_quality, parse_quality_name, parse_trump_pm, title_soft_match, release_match_cache_clear, _arr_candidate_score, rank_trump_replacements, rank_trumped_candidates, trump_replacements_held, release_quality_rank, sonarr_series_episodes, arr_import_target, _release_group_tag, _release_name_key, parse_release_info, tracker_matches_indexer
 from scripts import (build_cleanup_script, build_dedupe_report, build_dedupe_script,
                      dedupe_script_units, dedupe_group_count)
 from exclusions import reads_bracket_as_glob
@@ -4154,6 +4154,36 @@ def _trump_remove(cfg, items, before, stages):
     return removed, error
 
 
+def _trump_queue_split(queued, items, release):
+    """`(blocking, other_ids)` for an item's queue records before a grab (TR33).
+
+    The check exists to stop a second download of the replacement, and it
+    refused over anything the arr's queue held for the title. A finished
+    download the arr won't import (not an upgrade) stays there for good, so one
+    left over from another release refused every swap of that movie.
+
+    Passed over: the torrents being removed, and a finished download waiting on
+    its import that is positively another release, by name and by hash. One still
+    downloading blocks whatever it's called, and so does one that can't be told
+    apart (a page that posts no title). `other_ids` are the downloads the import
+    watch must never take for this grab, whether or not they block.
+    """
+    removing = {str(i['hash']).upper() for i in items}
+    want = _release_name_key(str(release.get('title') or ''))
+    info_hash = str(release.get('info_hash') or '').upper()
+    blocking, other_ids = [], set()
+    for r in queued:
+        did  = str(r.get('downloadId') or '').upper()
+        name = _release_name_key(str(r.get('title') or ''))
+        going = bool(did) and did in removing
+        other = bool(did and want and name) and name != want and did != info_hash
+        if going or other:
+            other_ids.add(did)
+        if not (going or (other and queue_record_waiting(r))):
+            blocking.append(r)
+    return blocking, other_ids
+
+
 def _trump_execute(cfg, data, items, release, grabbing, stages):
     """The stages of one execute, in order. Returns `(payload, status)`."""
     service = data.get('service')
@@ -4179,9 +4209,12 @@ def _trump_execute(cfg, data, items, release, grabbing, stages):
     # B12's advisory queue check, before anything acts: the replacement already
     # in the arr's queue — the arr having grabbed it from RSS on its own, or a
     # submit from another tab — is refused unless `force`. A queue that cannot be
-    # read does not block, and the answer says it was not checked.
-    queue_checked = None
-    if grabbing and arr_id is not None and not data.get('force'):
+    # read does not block, and the answer says it was not checked. It is read
+    # under `force` too: what it held before the grab is what the import watch
+    # must not mistake for the replacement (TR33).
+    queue_checked, other_ids = None, set()
+    force = bool(data.get('force'))
+    if grabbing and arr_id is not None:
         season = data.get('season_number')
         season = season if isinstance(season, int) and not isinstance(season, bool) else None
         episode_ids = None
@@ -4200,19 +4233,21 @@ def _trump_execute(cfg, data, items, release, grabbing, stages):
             queued = queue_records_for_item(
                 cfg, service, data.get('connection_id'), arr_id,
                 episode_ids=episode_ids, season_number=season)
-        queue_checked = queued is not None
-        if queued:
-            titles = [q.get('title') for q in queued if q.get('title')]
+        blocking, other_ids = _trump_queue_split(queued or [], items, release)
+        queue_checked = None if force else queued is not None
+        if blocking and not force:
+            titles = [q.get('title') for q in blocking if q.get('title')]
             return {"status": "error", "code": "already_queued", "titles": titles[:5],
                     "message": f"Already in {arr_name}'s queue: {titles[0] if titles else 'this item'}. "
                                "Nothing was removed or grabbed."}, 409
         stages.set('queue_check', 'done' if queue_checked else 'skipped',
-                   f"Not already in {arr_name}'s queue" if queue_checked
+                   "Grab anyway" if force
+                   else f"Not already in {arr_name}'s queue" if queue_checked
                    else (f"Could not tell which episodes this replaces, so {arr_name}'s queue "
                          "was not checked") if unscoped
                    else f"Could not read {arr_name}'s queue, so it was not checked")
     else:
-        stages.set('queue_check', 'skipped', "Grab anyway" if grabbing and data.get('force')
+        stages.set('queue_check', 'skipped', "Grab anyway" if grabbing and force
                    else "Nothing to check")
 
     # The grab. Its answer echoes the posted release and carries no download id
@@ -4279,7 +4314,8 @@ def _trump_execute(cfg, data, items, release, grabbing, stages):
             cfg, service, data['connection_id'], arr_id,
             title=str(data.get('arr_title') or ''),
             file_ids=_int_list(data.get('library_file_ids')), source='trump',
-            info_hash=_clean_token(release.get('info_hash'), limit=128))
+            info_hash=_clean_token(release.get('info_hash'), limit=128),
+            ignore_ids=other_ids)
         stages.set('watch', 'done', f"Following the download into {arr_name}")
     else:
         stages.set('watch', 'skipped', "Nothing to follow" if not grabbed
@@ -8172,7 +8208,7 @@ def _await_landing(cfg, service, connection_id, arr_id, episode_ids, baseline, r
 
 
 def _start_import_watch(cfg, service, connection_id, arr_id, title, file_ids, source='backfill',
-                        info_hash=None):
+                        info_hash=None, ignore_ids=()):
     """Follow a grab into the library, on a daemon thread. Returns the job id.
 
     Shared by Backfill (through `/api/workflows/watch_import`) and Trumped
@@ -8193,7 +8229,10 @@ def _start_import_watch(cfg, service, connection_id, arr_id, title, file_ids, so
     force-imported. The download is told apart from another of the same title by
     `info_hash` when the grabbed release carried one, else by Sonarr's episodes,
     else by the movie or series — where two download ids mean a guess, and
-    nothing is force-imported.
+    nothing is force-imported. `ignore_ids` are downloads the caller saw in the
+    queue before the grab and knows to be something else (TRUMPED TR33): with no
+    `info_hash`, one the arr had long refused to import was the only record
+    there until the arr noticed the new download, and was force-imported.
 
     A trump watch that observes its import starts the re-audit (`_trump_rescan`,
     TR10); one that ends any other way nudges the watchdog instead. A Backfill
@@ -8243,7 +8282,8 @@ def _start_import_watch(cfg, service, connection_id, arr_id, title, file_ids, so
             episode_sets = (_watch_episode_sets(cfg, connection_id, arr_id, file_ids)
                             if service == 'sonarr' else None)
             scope = sorted({e for s in episode_sets for e in s}) if episode_sets else None
-            correlate = {'download_id': info_hash, 'episode_ids': None if info_hash else scope}
+            correlate = {'download_id': info_hash, 'episode_ids': None if info_hash else scope,
+                         'ignore_ids': ignore_ids}
             # Brief delay so qBit + Sonarr/Radarr have time to register the grab before we poll
             time.sleep(8)
             def on_downloading():

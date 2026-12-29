@@ -228,6 +228,21 @@ class ReleaseNameSpellingTests(unittest.TestCase):
                      ('X H.265-G', 'X.H265-G')):
             self.assertEqual(_release_name_key(a), _release_name_key(b), (a, b))
 
+    def test_title_punctuation_a_file_name_drops_is_folded(self):
+        for a, b in (('Paper Lantern: The Long Way 2024 DD+ 5.1-G', 'Paper.Lantern.The.Long.Way.2024.DDP5.1-G.mkv'),
+                     ("It's Late 2024-G", 'Its.Late.2024-G'), ('It\u2019s Late 2024-G', 'Its.Late.2024-G'),
+                     ('Red, White 2024-G', 'Red.White.2024-G'), ('Lantern! 2024-G', 'Lantern.2024-G'),
+                     ('Who? 2024-G', 'Who.2024-G')):
+            self.assertEqual(_release_name_key(a), _release_name_key(b), (a, b))
+
+    def test_a_colon_in_the_pms_title_still_picks_the_torrent_by_name(self):
+        title = 'Paper Lantern: The Long Way 2024 2160p AMZN WEB-DL DD+ 5.1 {} H.265-GRP'
+        file = 'Paper.Lantern.The.Long.Way.2024.2160p.AMZN.WEB-DL.DDP5.1.{}.H.265-GRP.mkv'
+        rows = [{'hash': h, 'name': file.format(h), 'tracker': 'arvel.test'} for h in ('HDR', 'HDR10+')]
+        auto, cands = rank_trumped_candidates(rows, title.format('HDR10+'), self.PM, '')
+        self.assertEqual(auto['hash'], 'HDR10+')
+        self.assertEqual({c['hash']: c['exact'] for c in cands}, {'HDR10+': True, 'HDR': False})
+
     def test_what_tells_two_releases_apart_is_never_folded(self):
         for a, b in (('X DD 5.1-G', 'X DDP5.1-G'), ('X DDP5.1-G', 'X DDP7.1-G'), ('X DDP5.1-G', 'X DDPA5.1-G'),
                      ('X HDR-G', 'X HDR10+-G'), ('X HDR10-G', 'X HDR10+-G'), ('X H.264-G', 'X H.265-G'),

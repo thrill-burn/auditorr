@@ -1006,7 +1006,8 @@ following the last grab.
 ### When it stops to ask
 
 - **No torrent has the exact name in the PM.** Only an exact name goes on by
-  itself, though spellings of one format (`DD+ 5.1`, `DDP5.1`) count as the same.
+  itself, though spellings of one format (`DD+ 5.1`, `DDP5.1`) count as the
+  same, and so does a title with or without its colon or apostrophe.
   Otherwise auditorr lists every torrent of that title, the PM's tracker's first,
   with the closest selected for you to check: it can be a different encode you'd
   rather keep. A torrent named like the replacement — a REPACK you've already
@@ -1067,6 +1068,10 @@ and removing it with its files would delete the replacement. If a torrent has
 gone, stopped sharing the files, or joined the group since the page showed it,
 nothing is removed. If that happens before the grab, nothing is grabbed either,
 and the page shows the group as it is now for you to look at again.
+
+If the replacement may already be in Sonarr/Radarr's queue, nothing happens until
+you choose *Grab anyway* or *Don't grab*. A finished download of a different
+release that Sonarr/Radarr won't import doesn't count, and stays in its queue.
 
 Pressing the button twice, or retrying a request that never answered, runs the
 swap once: the page stamps each press with an id, and the server replays

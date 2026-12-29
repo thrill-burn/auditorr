@@ -984,6 +984,10 @@ _HDR10P_SPELLING_RE  = re.compile(r'(?<!\w)hdr10(?:\+|p(?:lus)?)(?!\w)')
 _FUSED_CHANNELS_RE   = re.compile(
     r'(?<!\w)(ddpa?|dda?|ac3|aac|flac|opus|truehd|l?pcm|dts|ma)(\d \d)(?!\d)')
 _SPLIT_CODEC_RE      = re.compile(r'(?<!\w)h (?=26[45](?!\d))')
+# Title punctuation a file name leaves out. Never `+` or `-`: `HDR10+` and
+# `DD+` mean something, and the hyphen is what sets the group apart.
+_APOSTROPHE_RE       = re.compile(r"['\u2018\u2019`]")
+_TITLE_PUNCT_RE      = re.compile(r'[:,!?]')
 
 
 @functools.lru_cache(maxsize=32768)
@@ -993,10 +997,13 @@ def _release_name_key(name):
 
     A tracker's PM prints `DD+ 5.1` where the file it lists says `DDP5.1`.
     Compared as text, the release the PM named was never exact, so nothing was
-    pre-selected. Still equality, never similarity: `REPACK`, a missing `HDR`
-    or another group keeps two names apart. Cached with the match features.
+    pre-selected. A PM also prints a title's own punctuation (`Title: Subtitle`,
+    `It's`), which a file name drops (TR32). Still equality, never similarity:
+    `REPACK`, a missing `HDR` or another group keeps two names apart. Cached
+    with the match features.
     """
-    s = _norm_release_name(name)
+    s = _APOSTROPHE_RE.sub('', _norm_release_name(name))
+    s = ' '.join(_TITLE_PUNCT_RE.sub(' ', s).split())
     s = _DDP_SPELLING_RE.sub('ddp', s)
     s = _HDR10P_SPELLING_RE.sub('hdr10p', s)
     s = _FUSED_CHANNELS_RE.sub(r'\1 \2', s)
@@ -1760,7 +1767,7 @@ def queue_progress(records):
     return 1 - sum(left for _, left in downloads.values()) / total
 
 
-def correlate_queue_records(records, download_id=None, episode_ids=None):
+def correlate_queue_records(records, download_id=None, episode_ids=None, ignore_ids=()):
     """The queue records that are *this* grab (S07).
 
     By the download's identity when there is one: a search result's `infoHash`,
@@ -1771,14 +1778,26 @@ def correlate_queue_records(records, download_id=None, episode_ids=None):
     outside `episode_ids` is another download of the series. Failing both,
     every record already matched on the movie or series — which is a guess when
     they carry more than one download id, and the watch says so.
+
+    `ignore_ids` are downloads known to be something else: already in the queue
+    before this grab (TRUMPED TR33). They matter only without an identity, where
+    a finished download the arr won't import would be taken for this one.
     """
     if download_id:
         want = str(download_id).upper()
         return [r for r in records if str(r.get('downloadId') or '').upper() == want]
+    if ignore_ids:
+        skip = {str(i).upper() for i in ignore_ids}
+        records = [r for r in records if str(r.get('downloadId') or '').upper() not in skip]
     if episode_ids:
         scope = set(episode_ids)
         return [r for r in records if r.get('episodeId') is None or r.get('episodeId') in scope]
     return list(records)
+
+
+def queue_record_waiting(record):
+    """A finished download the arr is holding the import of."""
+    return str(record.get('trackedDownloadState') or '').lower() in _IMPORT_WAITING_STATES
 
 
 def queue_records_for_item(cfg, service, connection_id, arr_id, episode_ids=None, season_number=None):
@@ -1816,7 +1835,8 @@ def queue_records_for_item(cfg, service, connection_id, arr_id, episode_ids=None
 
 
 def poll_queue_until_clear(cfg, service, connection_id, arr_id, timeout=300, on_downloading=None,
-                           download_id=None, episode_ids=None, seen=False, on_progress=None):
+                           download_id=None, episode_ids=None, seen=False, on_progress=None,
+                           ignore_ids=()):
     """Follow one grab through the arr's queue. Returns `{'outcome', 'records', 'messages'}`.
 
     S07 (the 2026-09-10 outside review): this returned a list, and `[]` meant
@@ -1857,7 +1877,8 @@ def poll_queue_until_clear(cfg, service, connection_id, arr_id, timeout=300, on_
     while time.monotonic() < deadline:
         try:
             mine = correlate_queue_records(_read_queue(conn, service, arr_id),
-                                           download_id=download_id, episode_ids=episode_ids)
+                                           download_id=download_id, episode_ids=episode_ids,
+                                           ignore_ids=ignore_ids)
             last_read_ok = True
         except Exception as e:
             last_read_ok = False
