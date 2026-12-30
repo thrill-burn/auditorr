@@ -815,17 +815,25 @@ export function PickName({ name, href }) {
 // Triage selection offers six or seven), they drop to their own row and wrap
 // there, right-aligned, and the summary keeps its single line above them (cut
 // with an ellipsis only if the window is too narrow for even that).
+//
+// It floats BAR_GAP above the window's bottom on a base of the page's own
+// colour, so the list ends at the bar: with nothing behind it, rows scrolled
+// past in the strip underneath. It's 4px wider each side to cover the cards'
+// own shadows. The negative margins take the base back out of the layout, so
+// the bar keeps its width and rests in the same place at the end of the page.
+const BAR_GAP = 16
 export function ActionBar({ children, summary }) {
   return (
-    <div style={{
-      position: 'sticky', bottom: 16, zIndex: 50,
-      background: 'var(--surface)', border: '1px solid var(--border2)', borderRadius: 'var(--rl)',
-      padding: '12px 16px', display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 12, rowGap: 10,
-      boxShadow: 'var(--shadow-pop)',
-    }}>
-      <div title={typeof summary === 'string' ? summary : undefined} style={{
-        flex: '1 1 auto', minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', fontFamily: 'var(--sans)', fontSize: 'var(--font-sm)', color: 'var(--text-dim)' }}>{summary}</div>
-      <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'flex-end', alignItems: 'center', gap: 8, minWidth: 0, marginLeft: 'auto' }}>{children}</div>
+    <div data-action-bar style={{ position: 'sticky', bottom: 0, zIndex: 50, background: 'var(--bg)', padding: `0 4px ${BAR_GAP}px`, margin: `0 -4px -${BAR_GAP}px` }}>
+      <div style={{
+        background: 'var(--surface)', border: '1px solid var(--border2)', borderRadius: 'var(--rl)',
+        padding: '12px 16px', display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 12, rowGap: 10,
+        boxShadow: 'var(--shadow-pop)',
+      }}>
+        <div title={typeof summary === 'string' ? summary : undefined} style={{
+          flex: '1 1 auto', minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', fontFamily: 'var(--sans)', fontSize: 'var(--font-sm)', color: 'var(--text-dim)' }}>{summary}</div>
+        <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'flex-end', alignItems: 'center', gap: 8, minWidth: 0, marginLeft: 'auto' }}>{children}</div>
+      </div>
     </div>
   )
 }

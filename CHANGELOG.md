@@ -19,6 +19,7 @@
 
 ### Fixes
 
+- **Rows showed under the action bar.** On the workflow pages, the list you were scrolling was visible in the small gap between the bar at the bottom and the edge of the window. The list now ends at the bar.
 - **Rung names on Rounds were cut off.** Long names such as *There Is No Higher Format* ended in "…" on every screen. They wrap to a second line now. Rungs named the same as their own ladder (*Clone Hunter* on the Clone Hunter ladder) or as an unrelated feat have new names; nothing you've earned changes.
 - **Rounds' record scrolled sideways on an iPad in portrait.** The figure for what each rung took now gives way before the page does, and hovering it shows the whole figure.
 - **The Torrents page showed no files in a short or narrow window.** The file list got only the height left under the cards, the filter bar and the tracker list. Nothing kept that from shrinking to nothing, so on an iPad in Split View, at a page zoom, or in any small window, the page ended at the tracker list with no files under it. The list now always has room for several rows, and the page scrolls down to it. The same goes for the Media page and the Changes page. A file list that fails to load now says so and offers *Retry*, where it used to show a loading placeholder forever.
