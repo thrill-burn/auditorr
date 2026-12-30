@@ -138,7 +138,7 @@ export function Segmented({
 
 // A segment's secondary text — a folder's count, a picker option's detail —
 // dimmed at 400 beside its label, so it stays quiet when the label goes to 700.
-const DETAIL = { opacity: 0.55, fontWeight: 400 }
+export const DETAIL = { opacity: 0.55, fontWeight: 400 }
 
 // Backfill's filter rows. `value` is a list; [] means no restriction.
 export function OptionFilter({ options, value, onChange, allLabel = 'Any' }) {
@@ -683,6 +683,23 @@ export function RegistrationWarning({ refusal }) {
         the row that belongs to the instance you mean.
       </div>
     </WorkflowWarning>
+  )
+}
+
+// ── Sort header ───────────────────────────────────────────────────────────────
+// A table column's heading, which sorts by it: Trackers' compare table's, shared
+// with Prune's. `dir` is 'asc' or 'desc', drawn only on the column it's sorted
+// by; `bg` washes a column another control has picked (the charted metric).
+export function SortHeader({ label, title, active, dir, onClick, align = 'flex-end', pad = 12, bg = 'none' }) {
+  return (
+    <button onClick={onClick} title={title || `Sort by ${label}`} style={{
+      display: 'flex', alignItems: 'center', justifyContent: align, gap: 5, width: '100%',
+      background: bg, border: 'none', cursor: 'pointer',
+      padding: `0 ${pad}px`, height: '100%', fontFamily: 'var(--sans)', fontSize: 'var(--font-sm)',
+      color: active ? 'var(--text)' : 'var(--text-dim)', fontWeight: active ? 700 : 500, whiteSpace: 'nowrap',
+    }}>
+      {label}{active && dir ? (dir === 'asc' ? ' ↑' : ' ↓') : ''}
+    </button>
   )
 }
 

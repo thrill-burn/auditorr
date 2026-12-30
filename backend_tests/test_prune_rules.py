@@ -199,6 +199,14 @@ const p16 = {
              R.classesAtDefaults({ ...prefs, newDays: 9 }),
              R.classesAtDefaults(R.withClassDefaults({ ...shelfNever, newDays: 9 })),
              R.withClassDefaults({ ...watchOnly, newDays: 9 }).weights],
+  // [class, days since the last play] -> how strongly it says prune, out of 100.
+  says: [['abandoned', 0], ['abandoned', 122], ['abandoned', 730], ['abandoned', 2000], ['shelf', 0], ['shelf', 365], ['shelf', 730], ['recent', 730]]
+    .map(([cls, d]) => Math.round(100 * (1 - R.watchKeep({ c: { cls, last: 5000 - d } }, 5000, prefs)))),
+  levels: R.LEVELS,
+  stored: (c => ({ shelf: c.shelf, done: c.done, recent: c.recent }))(
+    R.normalizePrefs({ version: 2, preset: 'watched', classes: { shelf: 'normal', done: 'high', recent: 'normal' } }).classes),
+  weightScale: [R.WEIGHTS, Object.values(R.PRESETS).flatMap(p => Object.values(p.weights)).filter(w => !R.WEIGHTS.includes(w)),
+                R.withWeight(R.normalizePrefs(null), 'age', 2).weights.age, R.withWeight(R.normalizePrefs(null), 'age', 3).weights.age],
   norm: R.normalizePrefs({ version: 1, preset: 'watched', finishedPct: 120,
                            classes: { shelf: 'never', done: 'bogus', kept: 'high', unknown: 'high' } }),
   normOld: R.normalizePrefs({ version: 1, preset: 'space', newDays: 30 }),
@@ -228,7 +236,7 @@ const p18 = (() => {
     entries: R.ignoreEntries([groups.find(g => g.id === 13), groups.find(g => g.id === 8)]),
     merged: R.ignoreEntries([{ title: 'One', sub: '', others: ['Two', 'Three'], unitIds: [unit(1), unit(2)] }]),
     shows: R.showEntries([groups.find(g => g.id === 13), groups.find(g => g.id === 6), groups.find(g => g.id === 8)]),
-    sel: { titles: got.titles.map(g => g.id), candidates: got.candidates.map(g => g.id), blocked: got.blocked,
+    sel: { titles: got.titles.map(g => g.id), doomed: got.doomed.map(g => g.id), byHand: got.byHand.map(g => g.id), blocked: got.blocked,
       freed: got.freed / 1024 ** 3, shows: got.shows.map(s => s.title), ignored: got.ignored.map(e => e.id), pruned: got.pruned.map(r => r.id) },
     covers: payload.ignore_cases.map(([e, u]) => !!R.ignoredBy([{ units: [e] }], [u])),
     pack: [R.ignoredBy(ignored, [unit(3), unit(9)])?.id, R.ignoredBy(ignored, [unit(3)]), R.ignoredBy(undefined, [unit(3)])],
@@ -256,13 +264,16 @@ const p21 = (() => {
     earliest: R.leavingSince({ titles: [{ units: [unit(9)], since: '2026-12-05' }, { units: [unit(9)], since: '2026-12-01' }] })
       .get(JSON.stringify(unit(9))),
     sizes: [R.LEAVING_SIZES, R.LEAVING_SIZE],
-    // The page opens on Custom (P21): version 1's Watched was its default.
+    // The page opens on Watched (P23): version 2 opened on Custom.
     prefs: [R.normalizePrefs(null),
             R.normalizePrefs({ version: 1, preset: 'watched', weights: { size: 1, watch: 3, yield: 1, age: 1 }, window: 30, classes: { shelf: 'never' } }),
             R.normalizePrefs({ version: 1, preset: 'space', window: 30 }),
             R.normalizePrefs({ version: 1, preset: 'seed' }),
             R.normalizePrefs({ version: 2, preset: 'watched' }),
-            R.normalizePrefs({ version: 3, preset: 'space' })],
+            R.normalizePrefs({ version: 2, preset: 'custom', weights: { size: 1, watch: 3, yield: 1, age: 1 }, window: 30, classes: { shelf: 'never' } }),
+            R.normalizePrefs({ version: 2, preset: 'custom', weights: { size: 2, watch: 3, yield: 1, age: 1 } }),
+            R.normalizePrefs({ version: 3, preset: 'custom', weights: { size: 1, watch: 3, yield: 1, age: 1 } }),
+            R.normalizePrefs({ version: 4, preset: 'space' })],
   }
 })()
 console.log(JSON.stringify({
@@ -287,15 +298,10 @@ console.log(JSON.stringify({
   filters: [R.normalizeFilter(null), R.normalizeFilter({ trackers: ['a', 'a', 3, ''], show: 'bogus' }),
             R.readFilter(thrower), R.readFilter(sstore),
             R.pickedTrackers(payload, { trackers: ['gone.example'] })],
-  // P17: each ranking's own options, and the badges and sentence of a row.
+  // P17: the filters, and the sentence of a row.
   p17: (() => {
     const bytes = b => `${Math.round(b / 1024 ** 3 * 10) / 10} GB`
     const all = { plays: 'never', idle: 12, trackers: ['a.example'], show: 'none', size: { min: '5', max: '', unit: 'GB' } }
-    const set = { ...prefs, window: 30, sizeBy: 'file' }
-    const used = Object.fromEntries(['watched', 'seed', 'space', 'custom'].map(p => {
-      const u = R.inUse(R.withPreset(set, p), all)
-      return [p, { window: u.prefs.window, sizeBy: u.prefs.sizeBy, lastSeeders: u.prefs.lastSeeders, classes: u.prefs.classes, ...u.filter }]
-    }))
     const ids = f => R.filterGroups(groups, f).map(g => g.id)
     // Forty titles: size i GB, last played 10·i days ago, added that and 100
     // more, uploading less the bigger they are. Ids 0–39, so 39 is the furthest out.
@@ -306,33 +312,74 @@ console.log(JSON.stringify({
       groups: Array.from({ length: 40 }, (_, i) => ({ units: [i], extra: 0, regs: i === 38 ? [] : [{ tracker: 'a.example', state: i === 37 ? 'stoppedUP' : 'stalledUP',
         seeding_time: 400 * 86400, seeders: 12, added_on: 1, up: [0, 0, (39 - i) * GB, 0, 0], est: [false, false, true, false, false] }] })) }
     const at = (p, filter) => {
-      const u = R.inUse(p, filter)
-      const gs = R.buildGroups(lib, u.prefs, u.filter), st = R.libraryStats(gs), pk = R.pickedTrackers(lib, u.filter)
-      return { badges: i => R.badges(gs[i], st, u.prefs, today, pk, bytes), say: i => R.summaryText(gs[i], u.prefs, today, pk, bytes),
-        typical: R.typicalText(st, u.prefs, bytes), gs }
+      const gs = R.buildGroups(lib, p, filter), st = R.libraryStats(gs), pk = R.pickedTrackers(lib, filter)
+      return { say: i => R.summaryText(gs[i], p, today, pk, bytes), typical: R.typicalOf(st), gs, st,
+        bars: i => Object.keys(R.BARS).map(k => { const b = R.barOf(gs[i], st, k, p); return [k, b && Math.round(b.share * 1000) / 10, b?.top, b?.far, b?.off] }) }
     }
-    const w = at(prefs), seed = at(R.withPreset(prefs, 'seed')), space = at(R.withPreset(prefs, 'space'))
+    const w = at(prefs), seed = at(R.withPreset(prefs, 'seed'))
     const other = at(R.withPreset(prefs, 'seed'), { trackers: ['b.example', 'gone'] })
-    const brief = bs => bs.map(b => [b.key, b.text, b.stand, b.far])
     const small = R.libraryStats(groups)
+    const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
+    // Every column, both ways: bars down it, in the order it sorts by.
+    const everyWay = R.COLUMNS.filter(c => c.value).flatMap(c => [false, true].map(flip => ({ key: c.key, flip })))
+    const monotone = everyWay.filter(x => R.BARS[x.key]).map(x => {
+      const shares = R.sortGroups(R.rankOrder(w.gs), x).map(g => R.barOf(g, w.st, x.key, prefs)?.share)
+      return [x.key, x.flip, shares.every((v, i) => !i || (x.flip ? shares[i - 1] <= v : shares[i - 1] >= v)), new Set(shares).size > 10]
+    })
+    const ordered = R.rankOrder(groups)
     const series = u => ({ service: 'sonarr', files: 8, of: 8, season: 2, added: (today - 400) * 86400, ...u })
     const gsay = (units, g) => R.summaryText({ units, cls: units[0].c.cls, lastPlay: units[0].c.last, ageDays: 400,
       regs: [], seedingKnown: true, live: 0, onPicked: false, ...g }, prefs, today, [], bytes)
     return {
       labels: Object.fromEntries(Object.entries(R.PRESETS).map(([k, p]) => [k, p.label])),
-      sections: ['watched', 'seed', 'space', 'custom'].map(p => R.sectionsOf({ preset: p })),
-      used,
+      // Every filter holds in every ranking.
+      everyRanking: ['watched', 'seed', 'space', 'custom'].map(p => {
+        const ps = { ...R.withPreset(prefs, p), window: 30, sizeBy: 'file' }
+        const gs = R.buildGroups(payload, ps)
+        return [R.filterGroups(gs, all).map(g => g.id), R.filterGroups(gs, { ...all, show: 'not' }).map(g => g.id), gs[13].measure / GB, gs[8].yieldSpan]
+      }),
       never: ids({ plays: 'never' }), started: ids({ plays: 'started' }), finished: ids({ plays: 'finished' }),
       idle12: ids({ idle: 12 }), idle24: ids({ idle: 24 }), not: ids({ show: 'not' }), over25: ids({ size: { min: '25', max: '', unit: 'GB' } }),
       notUnasked: R.filterGroups(R.buildGroups(unasked, prefs), { show: 'not' }).map(g => g.id),
       filtered: [R.isFiltered({ trackers: ['a.example'] }), R.isFiltered({ idle: 3 }), R.isFiltered({ size: { min: 'x', max: '' } }),
                  R.withoutFilters(all)],
-      watched: { top: brief(w.badges(39)), mid: brief(w.badges(20)), low: brief(w.badges(2)), none: brief(w.badges(38)), stopped: brief(w.badges(37)) },
-      title: w.badges(39)[0].title,
-      seed: { top: brief(seed.badges(36)), mid: brief(seed.badges(5)) },
-      space: { top: brief(space.badges(39)), mid: brief(space.badges(5)) },
-      other: brief(other.badges(39)),
-      small: brief(R.badges(groups[8], small, prefs, today, [], bytes)), smallTypical: R.typicalText(small, prefs, bytes),
+      bars: { top: w.bars(39), mid: w.bars(20), stopped: w.bars(37), none: w.bars(38), seed: seed.bars(39) },
+      allOff: R.barOf(w.gs[39], w.st, 'size', ['size', 'watch', 'yield', 'age'].reduce((p, k) => R.withWeight(p, k, 0), prefs)).off,
+      small: [R.barOf(groups[8], small, 'size', prefs), R.typicalOf(small)],
+      monotone,
+      sorts: Object.fromEntries(everyWay.map(x => [`${x.key}${x.flip ? '-' : ''}`, R.sortGroups(ordered, x).map(g => g.id)])),
+      nulls: Object.fromEntries(R.COLUMNS.filter(c => c.value).map(c => [c.key, groups.filter(g => c.value(g) == null).map(g => g.id)])),
+      ordered: ordered.map(g => [g.id, g.pile]),
+      // A sort and a search are asked of the same groups, and change nothing on them.
+      kept: (() => { const before = JSON.stringify(groups), soon = R.leavingTitles(R.rankCandidates(groups), 3)
+        everyWay.forEach(x => R.sortGroups(ordered, x)); R.searchGroups(ordered, 'film 1')
+        return same(JSON.parse(before), JSON.parse(JSON.stringify(groups))) && same(soon, R.leavingTitles(R.rankCandidates(groups), 3))
+          && same(ordered.map(g => g.id), R.rankOrder(groups).map(g => g.id)) })(),
+      byRank: same(R.sortGroups(ordered, { key: 'rank', flip: false }).map(g => g.id), ordered.map(g => g.id)),
+      clicks: [['rank', 'size'], ['size', 'size'], ['size', 'upload'], ['size', 'rank']].map(([from, key]) => {
+        const n = R.nextSort({ key: from, flip: false }, key); return [n.key, n.flip, R.sortDir(n)] }),
+      search: ['film 1', 'FILM-1', 's02', 'show 14 S02', 'show s09', '', '  ', 'nothing here'].map(q => R.searchGroups(groups, q).map(g => g.id)),
+      folded: ['amelie', 'its', "it's", 'and others'].map(q => R.searchGroups([
+        { title: 'Amélie', sub: '2001', others: [], units: [] }, { title: "It’s Here", sub: '', others: ['Amelie and Others'], units: [] }], q).length),
+      searchIgnored: [R.searchIgnored([{ title: 'Film 9', sub: '2009' }, { title: 'Show 4', sub: 'Whole show' }], 'show whole').length, R.searchIgnored([{ title: 'a', sub: '' }], '').length],
+      columns: [1152, 974, 973, 914, 850, 790, 716, 594, 100].map(px => R.columnsFor(px, 'rank')),
+      columnsSorted: R.columnsFor(100, 'seeded'),
+      watchedOf: [0, 1, 4, 6, 9, 14].map(i => R.watchedOf(groups.find(g => g.id === i))),
+      parts: groups.filter(g => g.pile === 'candidate').map(g => [g.id, R.scoreOf(g), R.scoreParts(g, prefs)]),
+      partsOff: (() => { const p = ['size', 'watch', 'yield', 'age'].reduce((q, k) => R.withWeight(q, k, 0), prefs)
+        const g = R.buildGroups(payload, p).find(x => x.id === 9); return [R.scoreOf(g), R.scoreParts(g, p).map(x => [x.points, x.max])] })(),
+      partsEvery: [0, 1, 2, 3].flatMap(size => [0, 1, 2, 3].flatMap(watch => [0, 1, 2, 3].flatMap(y => [0, 1, 2, 3].flatMap(age => {
+        const p = { ...prefs, preset: 'custom', weights: { size, watch, yield: y, age } }
+        return R.buildGroups(payload, p).filter(g => g.score != null).filter(g => {
+          const parts = R.scoreParts(g, p)
+          return parts.reduce((s, x) => s + x.points, 0) !== R.scoreOf(g) || parts.reduce((s, x) => s + x.max, 0) !== 100
+            || parts.some(x => x.points < 0 || x.points > x.max + 1)
+        }).map(g => [size, watch, y, age, g.id])
+      })))),
+      noParts: R.scoreParts(groups.find(g => g.id === 1), prefs),
+      deletable: groups.filter(R.deletable).map(g => g.id),
+      states: ['uploading', 'stalledUP', 'forcedUP', 'queuedUP', 'stoppedUP', 'pausedUP', 'moving', 'checkingUP', 'missingFiles', 'error', 'downloading'].map(R.regStateText),
+      spans: [null, 0, 0.4, 12, 200, 800].map(R.spanText),
       perFile: (() => { const p = { ...R.withPreset(prefs, 'space'), sizeBy: 'file' }
         const gs = R.buildGroups(payload, p); return [gs[13].measure / GB, gs[13].freed / GB, gs[13].files,
           R.filterGroups(gs, { size: { min: '2', max: '30', unit: 'GB' } }).map(g => g.id)] })(),
@@ -548,30 +595,32 @@ class PruneRulesTests(unittest.TestCase):
         self.assertEqual(custom['window'], 90)
         self.assertEqual(custom['newDays'], 60)
         self.assertEqual(custom['doneMonths'], 12)
-        self.assertEqual(old['preset'], 'custom', 'another version is not read')
+        self.assertEqual(old['preset'], 'watched', 'another version is not read')
         self.assertEqual(seed['weights'], {'size': 1, 'watch': 1, 'yield': 3, 'age': 0},
                          "a preset's weights are the preset's")
-        self.assertEqual(blocked['preset'], 'custom')
+        self.assertEqual(blocked['preset'], 'watched')
         self.assertEqual(stored['preset'], 'custom')
         self.assertEqual(stored['weights']['yield'], 0)
         self.assertEqual(self.got['wrote'], 'ok')
 
-    # ── P21: Leaving Soon, and the page opening on Custom ───────────────────
+    # ── P21, P23: Leaving Soon, and the ranking the page opens on ───────────
 
-    def test_the_page_opens_on_custom_with_the_approved_weights(self):
-        fresh, v1_watched, v1_space, v1_seed, v2_watched, v3 = self.got['p21']['prefs']
-        self.assertEqual((fresh['version'], fresh['preset']), (2, 'custom'))
-        self.assertEqual(fresh['weights'], {'size': 1, 'watch': 3, 'yield': 1, 'age': 1},
-                         "Custom starts from Watched's weights, the order the ranking was approved on")
-        self.assertEqual(v1_watched['preset'], 'custom', "version 1's Watched was its default, not a pick")
-        self.assertEqual(v1_watched['weights'], {'size': 1, 'watch': 3, 'yield': 1, 'age': 1})
+    def test_the_page_opens_on_watched_and_a_ranking_picked_stays_picked(self):
+        fresh, v1_watched, v1_space, v1_seed, v2_watched, v2_custom, v2_moved, v3_custom, v4 = self.got['p21']['prefs']
+        self.assertEqual((fresh['version'], fresh['preset']), (3, 'watched'))
+        self.assertEqual(fresh['weights'], {'size': 1, 'watch': 3, 'yield': 1, 'age': 1})
+        self.assertEqual(v1_watched['preset'], 'watched')
         self.assertEqual((v1_watched['window'], v1_watched['classes']['shelf']), (30, 'never'),
-                         'the rest of a version 1 pref is kept')
-        self.assertEqual(v1_space['preset'], 'space', 'a ranking someone picked stays picked')
-        self.assertEqual(v1_space['window'], 30)
+                         'the rest of an older pref is kept')
+        self.assertEqual((v1_space['preset'], v1_space['window']), ('space', 30))
         self.assertEqual(v1_seed['preset'], 'seed')
-        self.assertEqual(v2_watched['preset'], 'watched', 'Watched picked under version 2 is a pick')
-        self.assertEqual(v3['preset'], 'custom', 'a version from the future is not read')
+        self.assertEqual(v2_watched['preset'], 'watched')
+        self.assertEqual(v2_custom['preset'], 'watched', "version 2's Custom was its default, not a pick")
+        self.assertEqual((v2_custom['window'], v2_custom['classes']['shelf']), (30, 'never'))
+        self.assertEqual((v2_moved['preset'], v2_moved['weights']['size']), ('custom', 3),
+                         'a weight moved is a pick, and a stored Normal reads as High')
+        self.assertEqual(v3_custom['preset'], 'custom', 'Custom picked under version 3 is a pick')
+        self.assertEqual(v4['preset'], 'watched', 'a version from the future is not read')
 
     def test_leaving_soon_is_the_top_n_as_ranked(self):
         p = self.got['p21']
@@ -617,11 +666,16 @@ class PruneRulesTests(unittest.TestCase):
         self.assertEqual(self.g[5]['pile'], 'protected', 'Watched recently is protected by default')
 
     def test_the_priority_ranks_first_and_idle_time_within_it(self):
-        """By watch history alone: Abandoned (High) leads and Done (Normal) idle
+        """By watch history alone: Abandoned (High) leads and Done (Low) idle
         400 days trails the Shelf titles idle 900. Done High and Abandoned Low
         turn that round."""
         self.assertEqual(self.got['p16']['rankWatch'], [9, 10, 16, 13, 8])
         self.assertEqual(self.got['p16']['rankDoneFirst'], [8, 10, 16, 13, 9])
+
+    def test_low_counts_half_as_much_as_high(self):
+        self.assertEqual(self.got['p16']['levels'], ['never', 'low', 'high'])
+        self.assertEqual(self.got['p16']['says'], [40, 50, 100, 100, 20, 35, 50, 0],
+                         'a Low title left for two years draws level with a High one four months idle')
 
     def test_kept_and_unknown_take_no_priority(self):
         same_k, same_bad, kept, unknown = self.got['p16']['refused']
@@ -652,39 +706,36 @@ class PruneRulesTests(unittest.TestCase):
         self.assertEqual((at, changed, threshold, back), (True, False, False, True))
         self.assertEqual(weights, {'size': 0, 'watch': 3, 'yield': 0, 'age': 0})
 
+    def test_a_weight_is_off_low_or_high(self):
+        scale, offScale, refused, taken = self.got['p16']['weightScale']
+        self.assertEqual(scale, [0, 1, 3])
+        self.assertEqual(offScale, [], 'the built-in rankings use the same scale')
+        self.assertEqual((refused, taken), (1, 3))
+
     def test_stored_classes_fall_back_one_at_a_time(self):
         n = self.got['p16']['norm']
         self.assertEqual(n['classes']['shelf'], 'never')
-        self.assertEqual(n['classes']['done'], 'normal')
+        self.assertEqual(n['classes']['done'], 'low')
+        self.assertEqual(self.got['p16']['stored'], {'shelf': 'low', 'done': 'high', 'recent': 'low'},
+                         'a stored Normal is Low')
         self.assertNotIn('kept', n['classes'])
         self.assertEqual(n['finishedPct'], 85)
         old = self.got['p16']['normOld']
         self.assertEqual((old['preset'], old['newDays']), ('space', 30), 'prefs from before P16 still read')
         self.assertEqual(old['classes']['abandoned'], 'high')
 
-    # ── P17: each ranking's options, and what a row says ────────────────────
+    # ── P17, P23: the filters, the table, and what a row says ───────────────
 
-    def test_each_ranking_shows_its_own_options(self):
+    def test_every_option_holds_in_every_ranking(self):
+        """P23: each ranking showed and applied its own options alone. Now all
+        of them are on screen, so all of them apply."""
         p = self.got['p17']
         self.assertEqual(p['labels'], {'watched': 'Watched', 'seed': 'Seed-first', 'space': 'Space saver'})
-        self.assertEqual(p['sections'], [['watch'], ['yield'], ['size'], ['watch', 'yield', 'size', 'age']])
-
-    def test_an_option_off_screen_is_not_applied(self):
-        """Every option set, then each ranking: only its own hold, the rest are
-        the defaults. What protects a title holds in all of them."""
-        used = self.got['p17']['used']
-        off = {'window': 90, 'sizeBy': 'title', 'plays': 'all', 'idle': 0, 'trackers': [], 'show': 'all',
-               'size': {'min': '', 'max': '', 'unit': 'GB'}}
-        watch = {'plays': 'never', 'idle': 12}
-        upload = {'window': 30, 'trackers': ['a.example'], 'show': 'none'}
-        size = {'sizeBy': 'file', 'size': {'min': '5', 'max': '', 'unit': 'GB'}}
-        want = {'watched': {**off, **watch}, 'seed': {**off, **upload}, 'space': {**off, **size},
-                'custom': {**watch, **upload, **size}}
-        for preset, w in want.items():
-            got = dict(used[preset])
-            self.assertEqual(got.pop('lastSeeders'), 2, preset)
-            self.assertEqual(got.pop('classes')['regular'], 'never', preset)
-            self.assertEqual(got, w, preset)
+        for none, not_seeding, measure, span in p['everyRanking']:
+            self.assertEqual(none, [1, 10, 11, 12, 16], 'never played, a year idle, no upload, 5 GB a file and up')
+            self.assertEqual(not_seeding, [1, 16])
+            self.assertAlmostEqual(measure, 10 / 6)
+            self.assertEqual(span, 30)
 
     def test_the_filters_keep_only_what_is_known_to_pass(self):
         p = self.got['p17']
@@ -703,37 +754,111 @@ class PruneRulesTests(unittest.TestCase):
         self.assertEqual((trackers, idle, junk), (False, True, False))
         self.assertEqual((cleared['plays'], cleared['show'], cleared['trackers']), ('all', 'all', ['a.example']))
 
-    def test_badges_say_where_a_title_stands_in_the_library(self):
-        w = self.got['p17']['watched']
-        self.assertEqual(w['top'], [
-            ['watch', 'Not played in 19mo', 'longest 3%', True],
-            ['yield', 'No upload in 90d', 'lowest 3%', True],
-            ['size', '2.0× typical size', 'biggest 3%', True],
-            ['age', 'Added 22mo ago', 'oldest 3%', True]])
-        # The middle of the library stands out in nothing, and the last-played
-        # badge stays: its watch class is what made it a candidate.
-        self.assertEqual(w['mid'], [['watch', 'Not played in 13mo', None, False]])
-        self.assertEqual(w['low'], [['watch', 'Not played in 7mo', None, False]])
-        self.assertEqual(w['none'][1], ['yield', 'Not seeding', None, False])
-        self.assertEqual(w['stopped'][1], ['yield', 'Not seeding', None, False], 'a stopped torrent')
-        self.assertIn('3% of the 40 titles', self.got['p17']['title'])
+    def test_a_bar_is_the_share_of_the_library_a_title_is_further_out_than(self):
+        """Longer is always more reason to prune: bigger, longer unplayed, less
+        uploaded, older."""
+        b = self.got['p17']['bars']
+        self.assertEqual(b['top'], [
+            ['size', 97.5, 3, True, False], ['idle', 97.5, 3, True, False],
+            # 38 of the 39 with a torrent uploaded more.
+            ['upload', 97.4, 3, True, False], ['age', 97.5, 3, True, False]])
+        self.assertEqual([x[1:4] for x in b['mid'][:2]], [[50, 50, False], [50, 50, False]])
+        self.assertEqual(b['none'][2][1:4], [97.4, 3, True], 'not seeding uploads nothing, like the lowest')
+        self.assertEqual([x[4] for x in b['seed']], [False, False, False, True], 'Seed-first weighs age Off')
+        self.assertFalse(self.got['p17']['allOff'], 'every weight Off ranks by size, so size is weighed')
 
-    def test_the_rankings_own_factor_leads_and_is_always_badged(self):
-        p = self.got['p17']
-        self.assertEqual([b[0] for b in p['seed']['top']], ['yield', 'watch', 'size'], 'age is off in Seed-first')
-        self.assertEqual(p['seed']['top'][0][1:], ['≈3 GB up in 90d', 'lowest 8%', True], '3 of the 39 with a torrent')
-        self.assertEqual(p['seed']['mid'][0], ['yield', '≈34 GB up in 90d', None, False])
-        self.assertEqual(p['space']['top'][0][0], 'size')
-        self.assertEqual(p['space']['mid'][0], ['size', '0.3× typical size', None, False])
+    def test_down_a_sorted_column_the_bars_only_go_one_way(self):
+        rows = self.got['p17']['monotone']
+        self.assertEqual({k for k, *_ in rows}, {'size', 'idle', 'upload', 'age'})
+        for key, flip, one_way, varied in rows:
+            self.assertTrue(one_way and varied, (key, flip))
 
     def test_a_small_library_is_compared_with_nothing(self):
-        p = self.got['p17']
-        self.assertTrue(all(b[2] is None for b in p['small']))
-        self.assertIsNone(p['smallTypical'])
+        self.assertEqual(self.got['p17']['small'], [None, None])
 
-    def test_a_tracker_picked_is_what_the_badge_and_the_sentence_mean(self):
+    def test_a_sort_starts_prune_ward_and_puts_what_is_not_known_last(self):
         p = self.got['p17']
-        self.assertEqual(p['other'][0], ['yield', 'Not on b.example', None, False])
+        every = sorted(self.g)
+        for key, order in p['sorts'].items():
+            self.assertEqual(sorted(order), every, key)
+            nulls = p['nulls'][key.rstrip('-')]
+            self.assertEqual(set(order[len(order) - len(nulls):]), set(nulls), f'{key}: last both ways, never as 0')
+        self.assertIn(0, p['nulls']['idle'], 'a title Plex can\'t place was never "unplayed for" anything')
+        self.assertIn(0, p['nulls']['watched'])
+        self.assertIn(0, p['nulls']['state'])
+        self.assertIn(15, p['nulls']['age'])
+        self.assertEqual(p['sorts']['size'][0], 8, 'biggest first')
+        self.assertEqual(p['sorts']['upload'][-1 - len(p['nulls']['upload'])], 8, 'the most uploaded last')
+        self.assertEqual(p['sorts']['state'][0], 9, 'Abandoned is High')
+        self.assertEqual(p['sorts']['watched'][:2], [i for i in self.got['ranked'] if i in (10, 16)], 'never played first, tied ones by rank')
+        self.assertEqual(p['sorts']['title-'][0], 6, 'Z to A: Show 7 after Show 14 and 16')
+        self.assertEqual(p['clicks'], [['size', False, 'desc'], ['size', True, 'asc'], ['upload', False, 'asc'],
+                                       ['rank', False, None]])
+
+    def test_sorting_and_searching_never_move_a_rank_or_leaving_soon(self):
+        p = self.got['p17']
+        self.assertTrue(p['kept'] and p['byRank'])
+        piles = [pile for _, pile in p['ordered']]
+        self.assertEqual(piles, sorted(piles, key=['candidate', 'protected', 'unknown'].index))
+        self.assertEqual([i for i, pile in p['ordered'] if pile == 'candidate'], self.got['ranked'])
+
+    def test_a_search_reads_every_title_and_season_of_a_row(self):
+        film1, same, s02, pack, none, empty, blank, nothing = self.got['p17']['search']
+        self.assertEqual(film1, same)
+        self.assertIn(1, film1)
+        self.assertEqual(s02, [6, 13, 14])
+        self.assertEqual(pack, [13], 'S02 is inside a row reading S01–S02')
+        self.assertEqual((none, nothing), ([], []))
+        self.assertEqual(len(empty), len(self.g))
+        self.assertEqual(len(blank), len(self.g))
+        self.assertEqual(self.got['p17']['folded'], [2, 1, 1, 1])
+        self.assertEqual(self.got['p17']['searchIgnored'], [1, 0])
+
+    def test_a_narrow_table_gives_up_columns_in_order_and_never_the_sorted_one(self):
+        full, at, less, *rest = self.got['p17']['columns']
+        self.assertEqual(full, ['pick', 'rank', 'title', 'state', 'size', 'idle', 'watched', 'upload', 'seeders', 'seeded', 'age'])
+        self.assertEqual(at, full)
+        gone = [set(full) - set(c) for c in (less, *rest)]
+        self.assertEqual(gone, [{'seeded'}, {'seeded'}, {'seeded', 'seeders'}, {'seeded', 'seeders', 'age'},
+                                {'seeded', 'seeders', 'age', 'watched'}, {'seeded', 'seeders', 'age', 'watched', 'state'},
+                                {'seeded', 'seeders', 'age', 'watched', 'state', 'upload'}])
+        self.assertIn('seeded', self.got['p17']['columnsSorted'])
+
+    def test_watched_says_how_much_of_it_anyone_finished(self):
+        unknown, never, film, show, part, pack = self.got['p17']['watchedOf']
+        self.assertIsNone(unknown)
+        self.assertEqual((never['text'], never['share']), ('Never', 0))
+        self.assertEqual((film['text'], part['text']), ('40%', '30%'))
+        self.assertEqual((show['text'], pack['text']), ('1 of 6', '3 of 6'))
+
+    def test_the_points_add_up_to_the_score(self):
+        p = self.got['p17']
+        self.assertEqual({gid for gid, *_ in p['parts']}, {8, 9, 10, 13, 16})
+        for gid, score, parts in p['parts']:
+            self.assertEqual(sum(x['points'] for x in parts), score, gid)
+            self.assertEqual(sum(x['max'] for x in parts), 100)
+            self.assertEqual([x['key'] for x in parts], ['size', 'watch', 'yield', 'age'])
+            self.assertTrue(all(0 <= x['says'] <= 100 for x in parts))
+        self.assertEqual(p['partsEvery'], [], 'at every mix of weights')
+        score, parts = p['partsOff']
+        self.assertEqual(parts, [[score, 100], [0, 0], [0, 0], [0, 0]], 'every weight Off goes by size')
+        self.assertIsNone(p['noParts'], 'only a candidate has a score')
+
+    def test_a_title_only_its_class_protects_can_be_picked_by_hand(self):
+        """Kept, Unknown, seed time owed and last seeders still block (P23)."""
+        can = self.got['p17']['deletable']
+        self.assertEqual(can, [2, 3, 4, 5, 6, 7, 8, 9, 10, 13, 14, 15, 16])
+        offline = {gid for gid, pile, kinds, gate in self.got['offline'] if 'client' in kinds}
+        self.assertTrue(offline, 'the client not answering is a reason, and a reason blocks')
+
+    def test_words_for_states_and_spans(self):
+        p = self.got['p17']
+        self.assertEqual(p['states'], ['Seeding', 'Seeding', 'Seeding', 'Queued to seed', 'Stopped', 'Stopped',
+                                       'Moving', 'Checking', 'Files missing', 'Errored', 'Downloading'])
+        self.assertEqual(p['spans'], [None, '<1d', '<1d', '12d', '6mo', '2y'])
+
+    def test_a_tracker_picked_is_what_the_sentence_means(self):
+        p = self.got['p17']
         self.assertTrue(p['say'][3].endswith("It isn't seeding on b.example."), p['say'][3])
 
     def test_size_per_file_ranks_and_filters_by_the_average_file(self):
@@ -745,9 +870,8 @@ class PruneRulesTests(unittest.TestCase):
         self.assertIn(9, kept)
 
     def test_the_typical_title_is_the_librarys_median(self):
-        self.assertEqual(self.got['p17']['typical'],
-                         'A typical title here is 20 GB, has gone 12 months unplayed, uploaded 20 GB in 90 days '
-                         'and was added 16 months ago.')
+        self.assertEqual(self.got['p17']['typical'], {
+            'size': 20 * GB, 'idle': 390, 'age': 490, 'upload': 20 * GB, 'seeders': 12, 'seeded': 400})
 
     def test_a_candidate_is_told_in_sentences(self):
         top, none, stopped, _ = self.got['p17']['say']
@@ -794,9 +918,9 @@ class PruneRulesTests(unittest.TestCase):
         for e in self.got['p18']['entries'] + self.got['p18']['shows']:
             self.assertEqual(prune.clean_units(e['units']), e['units'])
 
-    def test_a_selection_is_the_rows_on_screen_and_deletes_only_candidates(self):
+    def test_a_selection_is_the_rows_on_screen_and_splits_what_can_be_deleted(self):
         self.assertEqual(self.got['p18']['sel'], {
-            'titles': [0, 6, 10], 'candidates': [10], 'blocked': 2, 'freed': 20,
+            'titles': [0, 6, 10], 'doomed': [6, 10], 'byHand': [6], 'blocked': 1, 'freed': 30,
             'shows': ['Show 7'], 'ignored': ['film'], 'pruned': ['old']})
 
     def test_a_row_keeps_its_key_whatever_order_the_scan_lists_it_in(self):

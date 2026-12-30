@@ -1,5 +1,5 @@
 import React, { useState } from 'react'
-import { Checkbox, Button } from './workflows/shared'
+import { Checkbox, Button, SortHeader } from './workflows/shared'
 import { tint } from '../utils'
 
 // Comparison table — doubles as the chart's legend and tracker selector.
@@ -58,20 +58,6 @@ export default function CompareTable({
   const allOn = rows.length > 0 && visible.length === rows.length
   const someOn = visible.length > 0 && !allOn
 
-  const Th = ({ col }) => {
-    const active = sortKey === col.key
-    return (
-      <button onClick={() => onSort(col.key)} title={col.title || `Sort by ${col.label}`} style={{
-        display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 5, width: '100%',
-        background: col.metric && metricKey === col.metric ? tint(col.color, 8) : 'none', border: 'none', cursor: 'pointer',
-        padding: '0 12px', height: '100%', fontFamily: 'var(--sans)', fontSize: 'var(--font-sm)',
-        color: active ? 'var(--text)' : 'var(--text-dim)', fontWeight: active ? 700 : 500, whiteSpace: 'nowrap',
-      }}>
-        {col.label}{active ? (sortDir === 'asc' ? ' ↑' : ' ↓') : ''}
-      </button>
-    )
-  }
-
   return (
     <div style={{ background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 'var(--rl)', boxShadow: 'var(--elev-1)', overflow: 'hidden' }}>
       {/* header */}
@@ -80,7 +66,10 @@ export default function CompareTable({
           <Checkbox checked={allOn} indeterminate={someOn} onChange={onToggleAll} />
           <span style={{ fontFamily: 'var(--sans)', fontSize: 'var(--font-sm)', fontWeight: 500, color: 'var(--text-dim)' }}>Tracker</span>
         </div>
-        {columns.map(c => <Th key={c.key} col={c} />)}
+        {columns.map(c => (
+          <SortHeader key={c.key} label={c.label} title={c.title} active={sortKey === c.key} dir={sortDir} onClick={() => onSort(c.key)}
+            bg={c.metric && metricKey === c.metric ? tint(c.color, 8) : undefined} />
+        ))}
       </div>
 
       {/* rows */}

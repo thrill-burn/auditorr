@@ -15,8 +15,8 @@ import { SIZE_UNITS, rangeBounds } from './listFilterRules.js'
 export const FINISHED_PCT = 85            // Tautulli's default "watched" percent, the default
 export const WINDOWS = [7, 30, 90, 180, 365]
 export const PREFS_KEY = 'auditorr_prune_prefs'
-// 2: the page opens on Custom (P21). Version 1's are read too (`normalizePrefs`).
-export const PREFS_VERSION = 2
+// 3: the page opens on Watched (P23). Older ones are read too (`normalizePrefs`).
+export const PREFS_VERSION = 3
 const MONTH = 30.44
 // A title that uploads a quarter of its size a month is fully earning its keep.
 export const YIELD_FULL_PER_MONTH = 0.25
@@ -27,23 +27,12 @@ export const PRESETS = {
   space:   { label: 'Space saver', weights: { size: 3, watch: 1, yield: 1, age: 1 } },
 }
 export const WEIGHT_KEYS = ['size', 'watch', 'yield', 'age']
+// Off, Low or High: a thing doesn't matter, matters a little, or matters a lot.
+// High is three of Low, the scale the rankings above were approved on. There
+// was a Normal (2), which none of them used.
+export const WEIGHTS = [0, 1, 3]
 
-// Which options each ranking shows under it (P17), by the weight they belong
-// to: Watched has the watch history's, Seed-first the upload's and seeding's,
-// Space saver the size's, and Custom all of them. **An option that isn't on
-// screen isn't applied** (`inUse`), so nothing narrows or re-ranks the list
-// unseen. What protects a title (the class priorities and their numbers, last
-// seeders, a tracker's minimum) is no option of a ranking: it holds in all of
-// them, or changing the ranking would lift a protection the user set.
-export const SECTIONS = {
-  watched: ['watch'],
-  seed:    ['yield'],
-  space:   ['size'],
-  custom:  ['watch', 'yield', 'size', 'age'],
-}
-export const sectionsOf = prefs => SECTIONS[prefs?.preset] || SECTIONS.custom
-
-// What *Biggest by* measures: everything deleting the title frees, or that per
+// What *Size by* measures: everything deleting the title frees, or that per
 // library file, which tells an oversized film or episode from a long season.
 export const SIZE_BY = ['title', 'file']
 
@@ -61,8 +50,8 @@ export const THRESHOLDS = {
 
 // Every watch class (§4), in the order `classifyUnit` tries them: a movie or
 // season takes the first that fits. `level` is its prune priority unless the
-// user picks another (P16): `never` keeps it protected, and `low`, `normal`
-// and `high` make it a candidate, ranked sooner the higher. `fixed` classes
+// user picks another (P16): `never` keeps it protected, and `low` and
+// `high` make it a candidate, `low` counting half as much. `fixed` classes
 // take none: Unknown is never a candidate ("couldn't ask" is never "never
 // watched", P1), and Kept is the user's own keep label or tag.
 export const CLASSES = {
@@ -72,27 +61,28 @@ export const CLASSES = {
   seasonal:   { label: 'Seasonal',         level: 'never' },
   upnext:     { label: 'Up next',          level: 'never' },
   new:        { label: 'New',              level: 'never' },
-  shelf:      { label: 'Shelf',            level: 'normal' },
+  shelf:      { label: 'Shelf',            level: 'low' },
   recent:     { label: 'Watched recently', level: 'never' },
-  done:       { label: 'Done',             level: 'normal' },
+  done:       { label: 'Done',             level: 'low' },
   inprogress: { label: 'In progress',      level: 'never' },
   abandoned:  { label: 'Abandoned',        level: 'high' },
 }
-export const LEVELS = ['never', 'low', 'normal', 'high']
+export const LEVELS = ['never', 'low', 'high']
 export const CLASS_KEYS = Object.keys(CLASSES).filter(k => !CLASSES[k].fixed)
-// A candidate's watch history says keep it this much (0–1), at most: High is
-// the band 0–0.3, Normal 0.3–0.6, Low 0.6–0.9, so the priority decides first.
-// Within the band it falls with how long nobody's played it (or, never played,
-// how long it's been in the library), over `STALE_DAYS`.
-const LEVEL_TOP = { low: 0.9, normal: 0.6, high: 0.3 }
-const LEVEL_BAND = 0.3
+// How strongly a candidate's watch history says prune: from `SAYS_LEAST` up to
+// 1 as it goes unplayed (or, never played, sits in the library) for
+// `STALE_DAYS`, and half that for a Low class. So High is 0.4–1 and Low 0.2–0.5:
+// the priority nearly always decides, but a Low title left for two years does
+// pass a High one put down three months ago.
+const LEVEL_SAYS = { low: 0.5, high: 1 }
+const SAYS_LEAST = 0.4
 export const STALE_DAYS = 730
 
-// The page opens on Custom, so every option is on screen (the user, 2026-12-17),
-// with Watched's weights, so the order is the one the ranking was approved on.
+// Watched, the order the ranking was approved on. Every option is on screen in
+// every ranking (P23), so none of them needs Custom to be seen.
 export const DEFAULT_PREFS = {
   version: PREFS_VERSION,
-  preset: 'custom',
+  preset: 'watched',
   weights: { ...PRESETS.watched.weights },
   window: 90,
   sizeBy: 'title',
@@ -140,13 +130,8 @@ function maxDay(plays) {
 // A stored value that doesn't fit falls back to its default, one key at a time.
 export function normalizePrefs(raw) {
   const p = { ...DEFAULT_PREFS, weights: { ...DEFAULT_PREFS.weights }, classes: { ...DEFAULT_PREFS.classes } }
-  if (!raw || typeof raw !== 'object' || ![1, PREFS_VERSION].includes(raw.version)) return p
-  // Version 1 opened on Watched, and a change to anything else stored it with
-  // the rest, so a stored Watched there isn't evidence anyone picked it: it
-  // reads as Custom, with the same weights, once. Seed-first and Space saver
-  // were picked, and stay.
-  const preset = raw.version === 1 && raw.preset === 'watched' ? 'custom' : raw.preset
-  if (preset === 'custom' || PRESETS[preset]) p.preset = preset
+  if (!raw || typeof raw !== 'object' || ![1, 2, PREFS_VERSION].includes(raw.version)) return p
+  if (raw.preset === 'custom' || PRESETS[raw.preset]) p.preset = raw.preset
   if (WINDOWS.includes(raw.window)) p.window = raw.window
   if (SIZE_BY.includes(raw.sizeBy)) p.sizeBy = raw.sizeBy
   for (const [k, [, lo, hi]] of Object.entries(THRESHOLDS)) {
@@ -155,14 +140,22 @@ export function normalizePrefs(raw) {
   // Prefs stored before P16 have no classes: each takes its default.
   if (raw.classes && typeof raw.classes === 'object') {
     for (const k of CLASS_KEYS) {
-      if (LEVELS.includes(raw.classes[k])) p.classes[k] = raw.classes[k]
+      // There was a Normal between Low and High (P16), Done's and Shelf's
+      // default. They're Low now, so a stored Normal is too.
+      const v = raw.classes[k] === 'normal' ? 'low' : raw.classes[k]
+      if (LEVELS.includes(v)) p.classes[k] = v
     }
   }
   if (p.preset === 'custom' && raw.weights && typeof raw.weights === 'object') {
     for (const k of WEIGHT_KEYS) {
       const w = raw.weights[k]
-      if (isInt(w) && w >= 0 && w <= 3) p.weights[k] = Math.round(w)
+      // A stored Normal (2) reads as High, the nearer: 1.5 times it, where Low is half.
+      if (isInt(w) && w >= 0 && w <= 3) p.weights[k] = WEIGHTS[Math.min(2, Math.round(w))]
     }
+    // Version 2 opened on Custom, and a change to anything else stored it with
+    // the rest, so Custom at the weights it opened with isn't evidence anyone
+    // picked it. It reads as Watched, which ranks the same. A weight moved is.
+    if (raw.version < 3 && WEIGHT_KEYS.every(k => p.weights[k] === PRESETS.watched.weights[k])) p.preset = 'watched'
   } else if (PRESETS[p.preset]) {
     p.weights = { ...PRESETS[p.preset].weights }
   }
@@ -192,6 +185,7 @@ export function withPreset(prefs, preset) {
 }
 
 export function withWeight(prefs, key, value) {
+  if (!WEIGHT_KEYS.includes(key) || !WEIGHTS.includes(value)) return prefs
   return { ...prefs, preset: 'custom', weights: { ...prefs.weights, [key]: value } }
 }
 
@@ -217,16 +211,18 @@ export function withClassDefaults(prefs) {
   return p
 }
 
-// ── The filters (P13, P17) ───────────────────────────────────────────────────
+// ── The filters (P13, P17, P23) ──────────────────────────────────────────────
 //
-// Each ranking's own (`SECTIONS`):
-//   Watched      `plays`: 'all', 'never', 'started' (not finished) or 'finished';
-//                `idle`: at least this many months since the last play, or since
-//                it was added when never played (0 is any)
-//   Seed-first   `trackers`: whose upload counts, [] for every tracker;
-//                `show`: 'all', 'some' upload in the window, 'none', or 'not'
-//                seeding there at all
-//   Space saver  `size`: a min–max range, as File Explorer's
+//   `plays`     'all', 'never', 'started' (not finished) or 'finished'
+//   `idle`      at least this many months since the last play, or since it was
+//               added when never played (0 is any)
+//   `trackers`  whose upload counts, [] for every tracker
+//   `show`      'all', 'some' upload in the window, 'none', or 'not' seeding
+//               there at all
+//   `size`      a min–max range, as File Explorer's
+//
+// All of them are on screen in every ranking and hold in every one (P23): each
+// ranking used to show and apply only its own.
 //
 // Picked on the page, since they change day to day (the user, 2026-12-14: whose
 // upload counts was a tick box per tracker in Settings). It's sessionStorage,
@@ -253,24 +249,6 @@ export function normalizeFilter(raw) {
     if (raw.size.unit in SIZE_UNITS) f.size.unit = raw.size.unit
   }
   return f
-}
-
-// The prefs and filter the page runs on: what the ranking's own options say,
-// and the default for every option it doesn't show. Both are stored whole, so
-// going back to a ranking finds its options as they were left.
-export function inUse(prefs, filter) {
-  const on = new Set(sectionsOf(prefs))
-  const f = normalizeFilter(filter)
-  const none = normalizeFilter(null)
-  const pick = (key, names) => Object.fromEntries(names.map(n => [n, (on.has(key) ? f : none)[n]]))
-  return {
-    prefs: {
-      ...prefs,
-      window: on.has('yield') ? prefs.window : DEFAULT_PREFS.window,
-      sizeBy: on.has('size') ? prefs.sizeBy : DEFAULT_PREFS.sizeBy,
-    },
-    filter: { ...pick('watch', ['plays', 'idle']), ...pick('yield', ['trackers', 'show']), ...pick('size', ['size']) },
-  }
 }
 
 // Whether a filter hides any title. Whose upload counts isn't one: it changes a
@@ -513,14 +491,14 @@ export function idleDays(unit, today) {
 }
 
 // How much a unit's watch history says keep it, 0–1 (P16): its class's
-// priority picks the band (`LEVEL_TOP`), and the longer nobody's touched it
-// the lower in the band. An unknown idle time sits mid-band. A protected
+// priority (`LEVEL_SAYS`), by how long nobody's touched it. An unknown idle
+// time counts as half of `STALE_DAYS`. A protected
 // class says keep it outright, though a candidate group never holds one.
 export function watchKeep(unit, today, prefs) {
-  const top = LEVEL_TOP[levelOf(prefs, unit.c.cls)]
-  if (top == null) return 1
+  const says = LEVEL_SAYS[levelOf(prefs, unit.c.cls)]
+  if (says == null) return 1
   const idle = idleDays(unit, today)
-  return top - LEVEL_BAND * (idle == null ? 0.5 : clamp01(idle / STALE_DAYS))
+  return 1 - says * (SAYS_LEAST + (1 - SAYS_LEAST) * (idle == null ? 0.5 : clamp01(idle / STALE_DAYS)))
 }
 
 // ── Titles ───────────────────────────────────────────────────────────────────
@@ -604,16 +582,25 @@ export function ignoredRows(entries, groups) {
   })
 }
 
+// Whether a title can be deleted when it's picked by hand (P23): a candidate, or
+// one that only its watch class protects, since the user picking that one title
+// says more about it than its class does. What isn't theirs to wave away stays:
+// a keep label or tag, a title Plex can't place (P1), and every seeding gate.
+// The server never reads a class, and checks all of those again itself (P20).
+export const deletable = g => g.pile === 'candidate'
+  || (g.pile === 'protected' && !g.reasons.length && g.units.every(u => u.c.cls !== 'kept'))
+
 // What a selection holds, read only from the rows on screen: an action never
 // touches one it doesn't show (#28). Keys are `g:`, `i:` and `d:` for a title,
-// an ignored entry and a deleted title. `blocked` titles can be ignored, not
-// deleted: they're protected, or Plex can't place them.
+// an ignored entry and a deleted title. `doomed` can be deleted, `byHand` of
+// them protected by their watch class alone, and the `blocked` rest only ignored.
 export function selectionOf(selected, groups, ignored, pruned) {
   const titles = groups.filter(g => selected.has(g.key))
-  const candidates = titles.filter(g => g.pile === 'candidate')
+  const doomed = titles.filter(deletable)
   return {
-    titles, candidates, blocked: titles.length - candidates.length,
-    freed: candidates.reduce((s, g) => s + g.freed, 0),
+    titles, doomed, blocked: titles.length - doomed.length,
+    byHand: doomed.filter(g => g.pile !== 'candidate'),
+    freed: doomed.reduce((s, g) => s + g.freed, 0),
     shows: showEntries(titles),
     ignored: ignored.filter(e => selected.has(`i:${e.id}`)),
     pruned: pruned.filter(r => selected.has(`d:${r.id}`)),
@@ -689,6 +676,7 @@ export function buildGroups(data, prefs, filter) {
   const units = data.units || []
   const ctx = { today, prefs, recentSeasons: recentSeasons(units, today, prefs) }
   const classes = units.map(u => classifyUnit(u, ctx))
+  const levels = Object.fromEntries(Object.keys(CLASSES).map(k => [k, LEVEL_RANK[levelOf(prefs, k)]]))
   const wi = Math.max(0, WINDOWS.indexOf(prefs.window))
   const rules = data.tracker_rules || {}
   const picked = pickedTrackers(data, filter)
@@ -700,7 +688,7 @@ export function buildGroups(data, prefs, filter) {
   const goneUnits = new Set((data.gone || []).map(u => JSON.stringify(u)))
 
   const out = (data.groups || []).map((g, id) => {
-    const us = g.units.map(i => ({ ...units[i], idx: i, c: classes[i] }))
+    const us = g.units.map(i => ({ ...units[i], idx: i, c: classes[i], level: levels[classes[i].cls] }))
     const unitIds = us.map(unitId)
     if (goneUnits.size && unitIds.some(u => goneUnits.has(JSON.stringify(u)))) return null
     const bytes = us.reduce((s, u) => s + (u.bytes || 0), 0)
@@ -763,7 +751,7 @@ export function buildGroups(data, prefs, filter) {
       // Days since the last play, or never played, since it was added.
       idle: unknown ? null : last != null ? Math.max(0, today - last) : ageDays,
       playState: unknown ? null : playState(us),
-      // The size it's ranked, filtered and compared by (*Biggest by*).
+      // The size it's ranked, filtered and compared by (*Size by*).
       files, measure: prefs.sizeBy === 'file' ? freed / Math.max(1, files) : freed,
       pile, reasons, gate,
       cls: groupClass(us, pile, prefs),
@@ -778,6 +766,18 @@ export function buildGroups(data, prefs, filter) {
 // scan's rule). A state it didn't give reads as seeding, as a torrent it lists.
 const isSeeding = state => !state || !(/^(paused|stopped|error|missing|downloading)/i.test(state) || /DL$/.test(state))
 
+// A torrent's state in a word, for the opened row.
+export function regStateText(state) {
+  if (!state) return 'Seeding'
+  if (/^moving/i.test(state)) return 'Moving'
+  if (/^checking/i.test(state)) return 'Checking'
+  if (/^missing/i.test(state)) return 'Files missing'
+  if (/^error/i.test(state)) return 'Errored'
+  if (/^queuedUP/i.test(state)) return 'Queued to seed'
+  if (/^(paused|stopped)/i.test(state)) return 'Stopped'
+  return isSeeding(state) ? 'Seeding' : 'Downloading'
+}
+
 // A group's plays in a word: every title unplayed, every title finished, or
 // somewhere between.
 function playState(us) {
@@ -790,7 +790,7 @@ function playState(us) {
 // Between units alike in that, a fixed order: the more active watching first.
 const SHOWN_FIRST = ['unknown', 'kept', 'seasonal', 'regular', 'inprogress', 'recent', 'upnext',
   'new', 'done', 'abandoned', 'shelf']
-const LEVEL_RANK = { unknown: -1, never: 0, low: 1, normal: 2, high: 3 }
+const LEVEL_RANK = { unknown: -1, never: 0, low: 1, high: 2 }
 function groupClass(us, pile, prefs) {
   const pick = us.filter(u => pileOf(prefs, u.c.cls) === pile)
   const pool = pick.length ? pick : us
@@ -826,7 +826,9 @@ function scoreCandidates(cands, prefs, today) {
   for (const g of cands) {
     const n = cands.length
     const size = n > 1 ? 1 - rank.get(g.id) / (n - 1) : 0.5
-    const watch = Math.max(...g.units.map(u => watchKeep(u, today, prefs)))
+    // Of a pack, its lowest priority's units speak for it, as they name its class.
+    const level = Math.min(...g.units.map(u => u.level))
+    const watch = Math.max(...g.units.filter(u => u.level === level).map(u => watchKeep(u, today, prefs)))
     const perMonth = g.freed > 0 ? (g.yieldBytes / g.freed) * (MONTH / g.yieldSpan) : 0
     const yld = clamp01(perMonth / YIELD_FULL_PER_MONTH)
     const age = g.ageDays == null ? 0.5 : clamp01(1 - g.ageDays / 1095)
@@ -842,22 +844,151 @@ export function rankCandidates(groups) {
     .sort((a, b) => (b.score - a.score) || (b.freed - a.freed) || (a.id - b.id))
 }
 
-// ── Against the rest of the library (P17) ────────────────────────────────────
+// ── Finding a title (P23) ────────────────────────────────────────────────────
+
+// Case, accents and punctuation don't count: "amelie" finds Amélie, and
+// "its" It's.
+const fold = s => String(s || '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
+  .replace(/['’.]/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
+
+// A group's text: every title in it and each season, so "ridgeback s02" finds
+// the pack whose row reads S01–S03. Kept, since each keystroke asks it again.
+const texts = new WeakMap()
+function textOf(g) {
+  let t = texts.get(g)
+  if (t == null) {
+    t = fold([g.title, ...g.others, g.sub, ...g.units.map(u => (u.service === 'sonarr' ? seasonLabel([u.season]) : ''))].join(' '))
+    texts.set(g, t)
+  }
+  return t
+}
+
+const words = q => fold(q).split(' ').filter(Boolean)
+const hits = (text, ws) => ws.every(w => text.includes(w))
+
+// The groups every word of `q` is in, in their own order: a search finds rows,
+// and never re-ranks them. And how many ignored entries it would have found.
+export function searchGroups(groups, q) {
+  const ws = words(q)
+  return ws.length ? groups.filter(g => hits(textOf(g), ws)) : groups
+}
+export function searchIgnored(rows, q) {
+  const ws = words(q)
+  return ws.length ? rows.filter(e => hits(fold(`${e.title} ${e.sub}`), ws)) : []
+}
+
+// ── The table (P23) ──────────────────────────────────────────────────────────
 //
-// A row's badges say what put it on the list, each by where the title stands
-// among every title the page knows (protected ones too), never only among the
-// candidates. A figure is badged when it's in the furthest `STANDS_OUT` percent
-// the way the ranking reads it: the biggest, longest unplayed, lowest upload for
-// its size, oldest. A factor whose weight is off ranks nothing, so it's no
-// badge. Two are badged wherever they stand: how long it's gone unplayed, since
-// its watch class is what made it a candidate, and any factor weighted High,
-// since that's what the list is in order of.
+// Every title on one table, a value in each column. `first` is the way a
+// column sorts on its first click: the prune-ward end up. `value` is what it
+// sorts by, null where it isn't known, which sorts last both ways and is never
+// 0 (P1). `width` is its width in px; Title takes what's left, at least its own.
 
-export const STANDS_OUT = 25
+export const COLUMNS = [
+  { key: 'pick',    width: 34 },
+  { key: 'rank',    width: 76 },
+  { key: 'title',   width: 220, first: 'asc',  value: g => fold(`${g.title} ${g.sub}`) },
+  { key: 'state',   width: 122, first: 'desc', value: stateOrder },
+  { key: 'size',    width: 78,  first: 'desc', value: g => g.measure },
+  { key: 'idle',    width: 94,  first: 'desc', value: g => g.idle },
+  { key: 'watched', width: 74,  first: 'asc',  value: g => watchedOf(g)?.share ?? null },
+  { key: 'upload',  width: 92,  first: 'asc',  value: g => (g.yieldKnown ? g.yieldBytes : null) },
+  { key: 'seeders', width: 64,  first: 'desc', value: g => g.minSeeders },
+  { key: 'seeded',  width: 60,  first: 'desc', value: g => g.seedDays },
+  { key: 'age',     width: 60,  first: 'desc', value: g => g.ageDays },
+]
+const COLUMN = Object.fromEntries(COLUMNS.map(c => [c.key, c]))
+
+// What a narrow table gives up, first to last. Each stays in the opened row;
+// State is written under the title instead.
+const DROPS = ['seeded', 'seeders', 'age', 'watched', 'state', 'upload']
+
+// The columns that fit `width`. The one it's sorted by always does, or the
+// order on screen would be by a value that isn't.
+export function columnsFor(width, sortKey) {
+  const on = new Set(COLUMNS.map(c => c.key))
+  let need = COLUMNS.reduce((s, c) => s + c.width, 0)
+  for (const k of DROPS) {
+    if (need <= width) break
+    if (k === sortKey) continue
+    on.delete(k)
+    need -= COLUMN[k].width
+  }
+  return COLUMNS.map(c => c.key).filter(k => on.has(k))
+}
+
+// How pruneable a state is: a candidate by its class's priority, then what a
+// gate holds back, then what its class protects. Unknown is no place on it.
+function stateOrder(g) {
+  if (g.pile === 'unknown') return null
+  if (g.gate) return Object.keys(GATES).indexOf(g.gate) / 100
+  const at = SHOWN_FIRST.indexOf(g.cls) / 100
+  return g.pile === 'candidate' ? Math.min(...g.units.map(u => u.level)) + at : at - 1
+}
+
+// How much of a title anyone finished: `{share, text, word}`, `share` 0–1 with
+// never played below started at all, `word` when the text is one. Null for a
+// title whose plays can't be read.
+export function watchedOf(g) {
+  if (g.playState == null) return null
+  if (g.playState === 'never') return { share: 0, text: 'Never', word: true }
+  if (g.playState === 'finished') return { share: 1, text: 'Finished', word: true }
+  const started = share => Math.max(0.001, Math.min(0.999, share))
+  if (g.units.length === 1 && g.units[0].service === 'radarr') {
+    const best = g.units[0].c.best
+    return isInt(best) ? { share: started(best / 100), text: `${best}%` } : { share: started(0), text: 'Started', word: true }
+  }
+  const of = g.units.reduce((s, u) => s + (u.c.of || 0), 0)
+  const n = g.units.reduce((s, u) => s + Math.min(u.c.finished || 0, u.c.of || 0), 0)
+  return { share: started(n / Math.max(1, of)), text: `${n} of ${of}` }
+}
+
+// Every group as the ranking has it: the candidates by rank, then the
+// protected and the unknown, the biggest first.
+export function rankOrder(groups) {
+  const rest = pile => groups.filter(g => g.pile === pile).sort((a, b) => (b.freed - a.freed) || (a.id - b.id))
+  return [...rankCandidates(groups), ...rest('protected'), ...rest('unknown')]
+}
+
+// `ordered` (`rankOrder`'s) by a column. `sort` is `{key, flip}`: a column's own
+// first direction unless flipped, and `rank` the ranking as it is. Ties keep the
+// ranking's order both ways.
+export function sortGroups(ordered, sort) {
+  const col = COLUMN[sort?.key]
+  if (!col?.value) return ordered
+  const dir = (col.first === 'desc' ? -1 : 1) * (sort.flip ? -1 : 1)
+  const known = [], unknown = []
+  for (const g of ordered) {
+    const v = col.value(g)
+    if (v == null) unknown.push(g)
+    else known.push([v, g])
+  }
+  known.sort(([a], [b]) => (a < b ? -dir : a > b ? dir : 0))
+  return [...known.map(([, g]) => g), ...unknown]
+}
+
+// A header's click: its prune-ward way first, then the other. `rank` goes back
+// to the ranking, which has only one.
+export const nextSort = (sort, key) => (key === 'rank' ? { key, flip: false }
+  : { key, flip: sort.key === key ? !sort.flip : false })
+export const sortDir = sort => {
+  const first = COLUMN[sort.key]?.first
+  return !first ? null : (first === 'asc') === !sort.flip ? 'asc' : 'desc'
+}
+
+// ── Against the rest of the library (P17, P23) ───────────────────────────────
+//
+// The four things the score weighs each have a bar under their value: the share
+// of the library the title is further out than, the way the ranking reads it
+// (bigger, longer unplayed, less uploaded, older), so a longer bar is always
+// more reason to prune. It's among every title the page knows, protected ones
+// too, and by the value the column shows, so down a sorted column the bars only
+// ever go one way. The furthest `FAR_OUT` percent are marked.
+
 export const FAR_OUT = 10
-const MIN_POOL = 20      // fewer titles than this, and a percentage says nothing
+const MIN_POOL = 20      // fewer titles than this, and a share says nothing
 
-const sorted = xs => xs.filter(isInt).sort((a, b) => a - b)
+const sorted = xs => Float64Array.from(xs.filter(isInt)).sort()
 const median = xs => (xs.length ? xs[Math.floor((xs.length - 1) / 2)] : null)
 
 // How many of a sorted list are below `v` (or, `orEqual`, at or below it).
@@ -867,101 +998,80 @@ function below(xs, v, orEqual) {
   return a
 }
 
-// "Among the furthest N%": the share at least as far out as `v`, so titles that
+// Where `v` stands: `share` of the list it's strictly further out than, and
+// `top`, "among the furthest N%", the share at least as far out, so titles that
 // tie all read the same. Null when there's too little to compare with.
 function standing(xs, v, lowest = false) {
   if (xs.length < MIN_POOL || !isInt(v)) return null
-  const n = lowest ? below(xs, v, true) : xs.length - below(xs, v)
-  return { top: Math.max(1, Math.ceil(n / xs.length * 100)), n: xs.length }
+  const n = xs.length
+  const asFar = lowest ? below(xs, v, true) : n - below(xs, v)
+  const past = lowest ? n - below(xs, v, true) : below(xs, v)
+  return { share: past / n, top: Math.max(1, Math.ceil(asFar / n * 100)), n }
 }
 
-const perSize = g => g.yieldBytes / Math.max(1, g.freed)
-
 // Each figure over every group, sorted: pass every group, not the filtered ones.
+// Upload is over the titles seeding on the trackers picked, or a library mostly
+// not seeding would call any upload at all a lot.
 export function libraryStats(groups) {
-  const up = groups.filter(g => g.onPicked && g.yieldKnown)
   return {
     n: groups.length,
     size: sorted(groups.map(g => g.measure)),
     idle: sorted(groups.map(g => g.idle)),
     age: sorted(groups.map(g => g.ageDays)),
-    rate: sorted(up.map(perSize)),
-    up: sorted(up.map(g => g.yieldBytes)),
+    upload: sorted(groups.filter(g => g.onPicked && g.yieldKnown).map(g => g.yieldBytes)),
+    seeders: sorted(groups.map(g => g.minSeeders)),
+    seeded: sorted(groups.map(g => g.seedDays)),
   }
 }
 
-const times = x => (x >= 10 ? String(Math.round(x)) : x.toFixed(1))
-const windowText = (g, prefs, today) => (g.yieldSince != null ? `since ${dayText(g.yieldSince, today)}` : `in ${prefs.window}d`)
+// The library's medians, for the table's *Typical title* row, or null when it's
+// too small to have one.
+export const typicalOf = lib => (lib.n < MIN_POOL ? null
+  : Object.fromEntries(['size', 'idle', 'age', 'upload', 'seeders', 'seeded'].map(k => [k, median(lib[k])])))
+
+// The weights the score is made of: with every one Off it goes by size alone.
+const weightsInUse = w => (WEIGHT_KEYS.some(k => w[k] > 0) ? w : { size: 1, watch: 0, yield: 0, age: 0 })
+
+// Each column with a bar, and the weight it's for.
+export const BARS = { size: 'size', idle: 'watch', upload: 'yield', age: 'age' }
+
+// A group's bar in one column: `{share, top, n, far, off}`, `off` when the
+// ranking doesn't weigh it. Null with nothing to draw.
+export function barOf(g, lib, key, prefs) {
+  const v = COLUMN[key].value(g)
+  const s = v == null ? null : standing(lib[key], v, key === 'upload')
+  return s && { ...s, far: s.top <= FAR_OUT, off: !(weightsInUse(prefs.weights)[BARS[key]] > 0) }
+}
+
+// ── The score, added up (P23) ────────────────────────────────────────────────
+
+// Each factor's part of a candidate's score: `{key, says, weight, points, max}`,
+// `says` how strongly it says prune (0–100), and `points` of the `max` its weight
+// allows. The points are whole, and add up to the score the row shows: rounded
+// one by one they could miss it by two, so the largest remainders round up.
+export function scoreParts(g, prefs) {
+  if (!g.keep) return null
+  const w = weightsInUse(prefs.weights)
+  const total = WEIGHT_KEYS.reduce((s, k) => s + (w[k] || 0), 0)
+  const whole = (exact, sum) => {
+    const out = exact.map(Math.floor)
+    const by = exact.map((x, i) => [x - out[i], i]).sort((a, b) => (b[0] - a[0]) || (a[1] - b[1]))
+    for (let i = 0, left = sum - out.reduce((s, x) => s + x, 0); i < left; i++) out[by[i % by.length][1]] += 1
+    return out
+  }
+  const max = whole(WEIGHT_KEYS.map(k => 100 * (w[k] || 0) / total), 100)
+  const points = whole(WEIGHT_KEYS.map(k => 100 * (w[k] || 0) * (1 - g.keep[k]) / total), scoreOf(g))
+  return WEIGHT_KEYS.map((k, i) => ({
+    key: k, says: Math.round((1 - g.keep[k]) * 100), weight: prefs.weights[k] || 0, points: points[i], max: max[i],
+  }))
+}
+
+// The score a row shows, out of 100.
+export const scoreOf = g => (g.score == null ? null : Math.round(g.score * 100))
+
 const pickedName = picked => (picked.length === 1 ? picked[0] : 'the trackers picked')
 
-// `[{key, text, stand, far, title}]` for a candidate, the ranking's heaviest
-// factor first. `stand` is where it stands ("biggest 3%") or null, `far` whether
-// that's the furthest `FAR_OUT` percent, and `title` the comparison in full.
-export function badges(g, lib, prefs, today, picked, bytes) {
-  const out = []
-  const add = (key, text, s, word, what) => {
-    const on = s && s.top <= STANDS_OUT
-    out.push({
-      key, text, stand: on ? `${word} ${s.top}%` : null, far: !!on && s.top <= FAR_OUT,
-      title: s ? `${what} ${s.top}% of the ${s.n.toLocaleString()} titles compared.` : undefined,
-    })
-  }
-  const w = prefs.weights
-  const shown = (k, s) => w[k] === 3 || (s && s.top <= STANDS_OUT)
-
-  const idle = standing(lib.idle, g.idle)
-  const never = g.lastPlay == null
-  add('watch', g.idle == null ? 'Never played'
-    : g.idle < 1 ? (never ? 'Never played' : 'Played today')
-    : `${never ? 'Never' : 'Not'} played in ${agoText(g.idle, 0)}`,
-  idle, 'longest', never
-    ? 'Counted from when it was added, as long unplayed as the top'
-    : 'As long unplayed as the top')
-
-  if (w.yield > 0) {
-    if (g.seedingKnown && !g.seeding) {
-      out.push({ key: 'yield', text: picked.length && g.live && !g.onPicked ? `Not on ${pickedName(picked)}` : 'Not seeding', stand: null, far: false })
-    } else if (g.yieldKnown) {
-      const s = standing(lib.rate, perSize(g), true)
-      const zero = g.yieldBytes === 0
-      if (zero || shown('yield', s)) {
-        add('yield', zero ? `No upload ${windowText(g, prefs, today)}`
-          : `${g.yieldEstimated ? '≈' : ''}${bytes(g.yieldBytes)} up ${windowText(g, prefs, today)}`,
-        s, 'lowest', "Its upload for its size is in the bottom")
-      }
-    }
-  }
-  if (w.size > 0) {
-    const s = standing(lib.size, g.measure)
-    const mid = median(lib.size)
-    if (shown('size', s) && mid > 0) {
-      add('size', prefs.sizeBy === 'file' ? `${bytes(g.measure)} a file` : `${times(g.measure / mid)}× typical size`,
-        s, 'biggest', prefs.sizeBy === 'file' ? 'Its size per file is in the top' : 'Its size is in the top')
-    }
-  }
-  // Never played counts from when it was added, so its age is said already.
-  if (w.age > 0 && !never) {
-    const s = standing(lib.age, g.ageDays)
-    if (g.ageDays != null && shown('age', s)) add('age', `Added ${agoText(g.ageDays, 0)} ago`, s, 'oldest', 'In the library as long as the top')
-  }
-  const order = ['watch', 'yield', 'size', 'age']
-  return out.sort((a, b) => ((w[b.key] || 0) - (w[a.key] || 0)) || (order.indexOf(a.key) - order.indexOf(b.key)))
-}
-
-// What a badge is measured against, in a sentence: the library's medians.
-export function typicalText(lib, prefs, bytes) {
-  if (lib.n < MIN_POOL) return null
-  const parts = []
-  const size = median(lib.size), idle = median(lib.idle), up = median(lib.up), age = median(lib.age)
-  if (size != null) parts.push(`is ${bytes(size)}${prefs.sizeBy === 'file' ? ' a file' : ''}`)
-  if (idle != null) parts.push(`has gone ${durationText(idle)} unplayed`)
-  if (up != null) parts.push(`uploaded ${up > 0 ? bytes(up) : 'nothing'} in ${prefs.window} days`)
-  if (age != null) parts.push(`was added ${durationText(age)} ago`)
-  if (!parts.length) return null
-  return `A typical title here ${parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}` : parts[0]}.`
-}
-
-// ── A candidate in a sentence or two (P17) ───────────────────────────────────
+// ── A title in a sentence or two (P17) ───────────────────────────────────────
 
 const count = (n, word) => `${n.toLocaleString()} ${word}${n === 1 ? '' : 's'}`
 
@@ -1041,6 +1151,9 @@ export function dayText(day, today) {
   const sameYear = isInt(today) && new Date(today * 86400000).getUTCFullYear() === d.getUTCFullYear()
   return sameYear ? `${m} ${d.getUTCDate()}` : `${m} ${d.getUTCDate()}, ${d.getUTCFullYear()}`
 }
+
+// "<1d", "12d", "5mo", "2y": how long a number of days is, in a table's cell.
+export const spanText = days => (!isInt(days) ? null : days < 1 ? '<1d' : agoText(Math.floor(days), 0))
 
 // How long a number of days is, in words: "12 days", "14 months", "2 years".
 export function durationText(days) {

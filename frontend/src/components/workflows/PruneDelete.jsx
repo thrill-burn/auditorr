@@ -140,8 +140,9 @@ const stageText = client => ({
 // page one started. `list` is the page's answer the titles were picked from; the
 // server turns down one that's too old, so `onStale` has the page read it again,
 // and the check goes on with the new one by itself, once. `listError` is that
-// read failing.
-export function DeleteDialog({ titles, list: from, listError, lastSeeders, client, opId, op, lost, onDeleting, onStale, onClose, onNavigate }) {
+// read failing. `why` says, by its first unit, what a title that's no candidate
+// is protected for (P23): it was picked by hand, and the confirm says so.
+export function DeleteDialog({ titles, why, list: from, listError, lastSeeders, client, opId, op, lost, onDeleting, onStale, onClose, onNavigate }) {
   const canDelete = from?.can_delete
   const [planId, setPlanId] = useState(null)
   const [plan, planLost] = usePruneOp(planId)
@@ -272,6 +273,8 @@ export function DeleteDialog({ titles, list: from, listError, lastSeeders, clien
   const failed = error || (plan?.state === 'error' ? plan.message : plan?.state === 'lost' ? plan.message : null)
   const arrs = [...new Set(ready.flatMap(t => t.arrs || []))]
   const n = titles.length
+  const reasonOf = t => why?.[JSON.stringify(t.units?.[0])]
+  const byHand = ready.filter(reasonOf).length
 
   return (
     <Frame onClose={close}>
@@ -293,6 +296,12 @@ export function DeleteDialog({ titles, list: from, listError, lastSeeders, clien
               {torrents > 0 ? `, then ${client} removes ${torrents === 1 ? 'the torrent' : `the ${torrents} torrents`} with ${torrents === 1 ? 'its' : 'their'} files` : ''}. {ready.length === 1 ? 'The title stays' : 'Each title stays'} in {listText(arrs)},
               unmonitored, so nothing grabs it again. There's no undo, but you can re-grab one from Deleted titles.
             </p>
+            {byHand > 0 && (
+              <p data-prune-byhand style={PROSE}>
+                {byHand === ready.length ? (byHand === 1 ? "It isn't a candidate: its watch class protects it, and it's" : 'None of them are candidates: their watch classes protect them, and they’re')
+                  : `${plural(byHand, "isn't a candidate: its watch class protects it, and it's", 'aren’t candidates: their watch classes protect them, and they’re')}`} here because you picked {byHand === 1 ? 'it' : 'them'}.
+              </p>
+            )}
             {binNotes(plan.bins, later).map(b => <p key={b} style={{ ...CAPTION, margin: 0 }}>{b}</p>)}
             {off.length > 0 && (
               <WorkflowWarning>
@@ -314,6 +323,7 @@ export function DeleteDialog({ titles, list: from, listError, lastSeeders, clien
               <div style={READOUT}>
                 {[plural(t.files, 'library file'), t.torrents ? plural(t.torrents, 'torrent') : 'no torrent', ...(t.trackers || [])].join(' · ')}
               </div>
+              {reasonOf(t) && <div data-prune-why style={{ ...CAPTION, color: 'var(--text)' }}>Protected: {reasonOf(t)}</div>}
               {t.extra > 0 && <div style={CAPTION}>{formatBytes(t.extra)} of it is torrent files that aren't in the library.</div>}
               {t.held > 0 && <div style={CAPTION}>{formatBytes(t.held)} stays on disk: another link outside this title holds it.</div>}
             </Item>

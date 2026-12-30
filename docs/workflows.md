@@ -1121,21 +1121,21 @@ A row is a Radarr movie or one Sonarr season, **with every torrent holding its
 files**. On a hardlinked library the torrent and the library share one copy, so
 deleting only the library file, or only the torrent, frees nothing. A pack
 holding three seasons makes the three seasons one row, and a cross-seed of the
-same files on another tracker goes with them. The size on the right is what
-deleting the row would actually free; a file another link outside the row keeps
-(a second copy elsewhere, a torrent of something else) is left out of it and
-said under the row.
+same files on another tracker goes with them. *Size* is what deleting the row
+would actually free; a file another link outside the row keeps (a second copy
+elsewhere, a torrent of something else) is left out of it, and the opened row
+says so.
 
 ### The three piles
 
-Every movie and season gets a watch class, and the class decides its pile.
-These are the defaults; [Watch classes](#watch-classes) changes them.
+Every movie and season gets a watch class, and the class decides its pile. The
+track above the table picks one, or **All**. These are the defaults;
+[What's protected](#whats-protected) changes them.
 
 - **Candidates**, ranked: *Abandoned* (started, not finished, untouched for 3
   months), *Done* (finished, not played again in 6 months) or *Shelf* (never
-  played, added over 60 days ago). [What a candidate says](#what-a-candidate-says)
-  is below.
-- **Protected**, each with its reason, never ranked:
+  played, added over 60 days ago).
+- **Protected**, each with its reason under *State*, never ranked:
   - *Kept*: a Plex label or a Sonarr/Radarr tag you chose (`keep` by default).
   - *Regular*: finished plays spread over weeks, the latest in the last 6
     months (a kids' show, a sitcom on in the background). Watching a season
@@ -1150,62 +1150,66 @@ These are the defaults; [Watch classes](#watch-classes) changes them.
   - *Seed time owed*: a tracker's minimum seed time, set per tracker in
     Settings, isn't met yet.
   - *Last seeders*: two seeders or fewer, counting you, so deleting it could
-    leave the torrent with no seeders at all. *Last seeders*, under
-    *Seed-first*, changes the number, and 0 turns it off.
+    leave the torrent with no seeders at all. *Last seeders*, under *What's
+    protected*, changes the number, and 0 turns it off.
 - **Unknown**: Plex couldn't place the title, or the watch history couldn't
   be read. A title Prune can't read plays for is **never** a candidate:
   "couldn't tell" is not "never watched". A movie is placed by its files, and
   a show by its folder, which has to be the folder Sonarr keeps the series in.
   If a title you know is in Plex lands here, check the Plex paths in Settings;
   the *Test* button there lists each Plex library folder and whether auditorr
-  can see it. The line at the top of the page says how many movies and shows
+  can see it. *Details*, at the top of the page, says how many movies and shows
   were found in Plex, how many plays matched a title (and how many of those
   only Plex's history had), and how many name something Plex no longer lists.
 
-### What a candidate says
+### The table
 
-Three lines: the title, with its class and what deleting it frees; badges for
-what put it on the list; and the same in a sentence or two.
+Each title is a line, with its rank and score, its state, its size, how long
+it's gone unplayed, how much of it was watched, what it uploaded, its seeders,
+how long it's been seeded and when it was added. *Unplayed for* counts from the
+last play, or from when the title was added if nobody ever played it.
 
-A badge gives a fact and, where the title stands out, where it stands among
-every title in your library, protected ones included:
+**The bar under a value says where the title stands in your library**: how much
+of it the title is further out than, protected titles included. A longer bar is
+always more reason to prune: bigger, unplayed longer, uploaded less, or older.
+The furthest 10% are in bold, with a cyan bar. Titles that tie share a bar, so
+when half your library uploaded nothing, *0 B* is ordinary and its bar is short.
+A bar is faded when your ranking gives that column no weight. *Typical title*,
+the first line, is the middle of your library. A library of fewer than 20
+titles is too small to compare, so it has neither.
 
-- *Not played in 2y · longest 4%*: only 4% of your titles have gone unplayed
-  as long. A title nobody ever played counts from when it was added.
-- *No upload in 90d · lowest 12%*: its upload for its size, against every title
-  with a torrent. *Not seeding* when it has none.
-- *4.2× typical size · biggest 3%*: against the middle title of your library.
-- *Added 3y ago · oldest 8%*.
+**Click a heading to sort by it**, and again to turn it round. The rank and
+score stay the ranking's, and *# Score* goes back to that order. A value auditorr
+doesn't know sorts last either way.
 
-Size, upload and age are badged when a title is in the furthest quarter of your
-library, and the percentage is in color in the furthest tenth. How long it's
-gone unplayed is always there, and so is whatever the ranking weighs most, so
-you can compare down the list. The line above the list gives your library's
-typical title to compare with. Hover a badge for the comparison in full, and
-the class for the rule that put the title in it. A library of fewer than 20
-titles is too small to compare, so its badges give the facts alone.
+**Click a title to open it.** It says in a sentence or two when it was played and
+added, where it's seeding and what it uploaded, then why it's in the state it's
+in. *How it scored* adds the score up: what each of the four things gave, out of
+the most its weight allows. Under that are its torrents and, for a pack, its
+seasons.
+
+**Find a title** looks in every pile at once, and tells you when the match is in
+*Ignored titles* or hidden by a filter. Titles you've selected stay at the top of
+the table while you search, filter and sort, so what you're about to act on is
+always on screen. A narrow window shows fewer columns; the rest are in the
+opened title.
 
 ### Ranking
 
 *Rank by* weighs four things against each other: the space a row frees, how
 little it's watched, how little it uploaded, and how long it's been in the
-library. Each ranking shows only the options that are about it:
+library.
 
-| Rank by | Puts first | Its options |
-| --- | --- | --- |
-| **Watched** | What nobody watches any more | *Show* (never played, not finished, finished), *Not played for*, *Watch classes* |
-| **Seed-first** | What isn't earning; anything uploading stays down the list | *Upload over*, *Upload on*, *Show* (some upload, no upload, not seeding), *Last seeders*, *Seed time owed* |
-| **Space saver** | The biggest, with watching and upload still counted | *Biggest by* (the whole title, or its average file), *Size range* |
-| **Custom** (default) | Your own weight for each, Off to High. It starts weighted like *Watched* | All of them |
+| Rank by | Puts first |
+| --- | --- |
+| **Watched** (default) | What nobody watches any more |
+| **Seed-first** | What isn't earning; anything uploading stays down the list |
+| **Space saver** | The biggest, with watching and upload still counted |
+| **Custom** | Your own weight for each: *Off*, *Low* or *High* (three times *Low*) |
 
-**An option you can't see isn't applied.** A filter set under *Seed-first*
-doesn't narrow *Watched*; it's still there when you go back. Outside *Seed-first*
-and *Custom*, upload is counted on every tracker over 90 days. What protects a
-title is different: the watch classes you protect, *Last seeders* and your
-trackers' minimum seed times hold in every ranking.
-
-*Biggest by: Per file* ranks by the average file, so one oversized film comes
-before a long season of small episodes, and *Size range* then measures that too.
+*Measured by* sets what the figures count, in every ranking. *Size by: Per file*
+ranks by the average file, so one oversized film comes before a long season of
+small episodes, and the *Size* column and filter then measure that too.
 
 Upload is counted over 7, 30, 90, 180 or 365 days (*Upload over*), on every
 tracker or on the ones you pick (*Upload on*). auditorr starts recording each
@@ -1223,30 +1227,38 @@ worked out from what the client does keep:
 The first scan also notes each torrent's last activity once, so a torrent that
 was idle for months and then picks up a peer still counts as idle before then.
 
-**Show**, under *Seed-first*, narrows the list by that upload: *No upload* keeps
-the titles that uploaded nothing on the picked trackers in the window (a title
-not seeded there at all included), *Some upload* the rest, and *Not seeding*
-only those with no torrent seeding there. A title whose torrent the client
-couldn't be asked about is in none of them, since its upload isn't known. In
-the same way, an *Unknown* title is left out of *Watched*'s filters, and the
-page says how many were.
+**Filters** are the bar above the table, and apply in every ranking:
 
-Hover a row's rank for its score and how each of the four made it up.
+- *Plays*: never played, not finished, or finished.
+- *Upload*, on the picked trackers in the window: *None* keeps the titles that
+  uploaded nothing (a title not seeded there at all included), *Some* the rest,
+  and *Not seeding* only those with no torrent seeding there. A title whose
+  torrent the client couldn't be asked about is in none of them, since its
+  upload isn't known.
+- *Not played for* at least so long, and *Size* between two figures.
 
-### Watch classes
+An *Unknown* title is left out while *Plays* or *Not played for* is set, and the
+page says how many were. Filters decide what's ranked, and so what's in
+[Leaving Soon](#leaving-soon-in-plex). Searching and sorting don't.
 
-*Watch classes*, under *Watched* and *Custom*, lists every class in the order a
+### What's protected
+
+*What's protected*, in the ranking card, sums up which classes are candidates and
+what the seeding rules hold back. Open it for every watch class, in the order a
 title is tested against them (it takes the first that fits), with its rule,
 how many movies and seasons are in it now, and its **prune priority**:
 
-- **Never** keeps the class protected.
-- **Low**, **Normal** and **High** make it a candidate. A higher priority
-  ranks sooner, and within a class, the longer nobody's played a title (or,
-  never played, the longer it's been in the library), the sooner it ranks.
+- **Never** keeps the class protected. You can still pick one of its titles by
+  hand and [delete it](#deleting-a-title).
+- **Low** and **High** make it a candidate. The longer nobody's played a title
+  (or, never played, the longer it's been in the library), the sooner it ranks,
+  and Low counts half as much as High. So a High title nearly always comes first,
+  but a Low one left alone for two years passes a High one put down in the last
+  few months.
   How much the priority counts against size, upload and age is the ranking's:
   high in *Watched*, low in *Seed-first* and *Space saver*, yours in *Custom*.
 
-By default *Abandoned* is High, *Done* and *Shelf* Normal, and the rest Never.
+By default *Abandoned* is High, *Done* and *Shelf* Low, and the rest Never.
 If what you'd delete first is a show nobody started, set *Shelf* to High; if
 nobody in your house rewatches anything, *Regular* can be a candidate too.
 *Unknown* and *Kept* take no priority: a title Prune can't read is never a
@@ -1256,11 +1268,15 @@ Each rule's numbers are set where the rule says them: how many months make a
 title *Done* or *Abandoned*, how long a title is *New*, the span that makes a
 show *Regular*. **A play counts as finished at 85%** of it by default (it's
 Tautulli's own default); Plex's history only lists plays it counted as
-watched. *Put the classes back to their defaults* undoes every change here.
+watched. *Put the classes back to their defaults* undoes every change to them.
+
+Below the classes are the seeding rules: *Last seeders*, and *Seed time owed*, with
+a link to each tracker's minimum in Settings. All of these hold in every ranking.
 
 Your ranking choices are kept in your browser. The trackers picked and every
 filter are kept only until you close the tab, so one left from last week never
 hides a title. While a filter is on, the page says how many titles it's showing.
+The search and the sort start fresh each time you open the page.
 
 ### Ignoring a title
 
@@ -1283,8 +1299,9 @@ To keep a title everywhere rather than only here, use a *keep* label in Plex or 
 
 **Leaving Soon**, a card of its own under the ranking, puts the top candidates
 in a *Leaving Soon* collection in Plex, so the people who watch can see what may
-go and ask you to keep something. It takes the candidates as the page shows
-them, in your ranking and through your filters. Pick how many (**Top 10**, **20**,
+go and ask you to keep something. It takes the candidates in
+your ranking's order and through your filters, however the table is sorted or
+searched. Pick how many (**Top 10**, **20**,
 **50** or **100**) and they go in; pick **Off** and the collections are deleted.
 Ignored and protected titles are never candidates, so they're never in it, and
 ignoring a title that's already in it takes it out. If Plex can't be reached
@@ -1322,11 +1339,13 @@ the files in your library, and
 for the torrents. Both are needed for a title that has a torrent, because
 deleting either half alone frees nothing.
 
-Only a candidate can be deleted. A protected or unknown title can only be
-ignored; to delete one anyway, change its class's priority under
-[Watch classes](#watch-classes), or delete it in Sonarr or Radarr.
+You can delete a candidate, or **a title that only its watch class protects**, if
+you pick it yourself. The box at the top of the table selects candidates only, and
+the check says why each title you picked by hand was protected before you confirm.
+A title that's *Kept*, *Unknown*, owes seed time or is down to its last seeders can
+only be ignored: change what holds it back, or delete it in Sonarr or Radarr.
 
-**1. The check.** Select up to 50 candidates and press **Delete**. Nothing is
+**1. The check.** Select up to 50 titles and press **Delete**. Nothing is
 deleted yet: auditorr reads Plex, Sonarr/Radarr, your torrent client and the disk
 as they are now, and lists what can go and what each title frees. A title is left
 out, with the reason, when:
