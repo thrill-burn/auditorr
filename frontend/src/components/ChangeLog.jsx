@@ -5,7 +5,7 @@ import AutoSizer from 'react-virtualized-auto-sizer'
 import { api } from '../api'
 import { formatBytes, tint } from '../utils'
 import { CHANGE_CATEGORIES, ARRIVALS } from './changeCategories'
-import { Button, Segmented, SearchInput, Dot, LIST_MIN_HEIGHT } from './workflows/shared'
+import { Button, Segmented, SearchInput, Dot, LIST_MIN_HEIGHT, useAuditComplete } from './workflows/shared'
 
 function useDebounce(value, delay) {
   const [debounced, setDebounced] = useState(value)
@@ -152,11 +152,14 @@ export default function ChangeLog({ onNavigate, initialDay = null, initialCatego
   const [copied,    setCopied]    = useState(false)
   const debouncedPath = useDebounce(pathQuery, 150)
 
-  useEffect(() => {
+  const load = useCallback(() => {
     api.changeLog()
-      .then(data => setEntries(data.entries))
+      .then(data => { setEntries(data.entries); setError(null) })
       .catch(e => setError(e.message))
   }, [])
+  useEffect(() => { load() }, [load])
+  // A scan that finishes while the page is open is its newest entry.
+  useAuditComplete(load)
 
   // Flatten every entry × category × file into a single row list
   const allRows = useMemo(() => {

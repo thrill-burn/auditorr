@@ -3118,20 +3118,10 @@ def dead_registration_hashes(torrent_files):
     return out
 
 
-def count_triage_items(torrent_files):
-    """How many rows the Triage page will list — per torrent, not per file.
-
-    The sidebar badge and the Next steps card both read this, so it has to
-    reproduce app.workflows_triage's grouping exactly: not-imported torrents
-    and imported dead seeds collapse to one row per hash (a season pack is one
-    row, not twenty), and every dead cross-seed registration stashed in
-    `dead_siblings` is its own removable row. Counting not-imported *files*
-    instead — what the badge used to do — overcounted multi-file torrents and
-    missed dead registrations entirely.
-
-    Live re-verification can still drop rows that recovered, so this is the
-    audit-time figure: what the page renders before /triage/verify lands.
-    """
+def triage_row_keys(torrent_files):
+    """The rows the Triage page will list, as three sets of row keys:
+    `(not_imported, dead_seeds, dead_registrations)`. `count_triage_items` counts
+    them, and `app._triage_rows_gone` says which left with a removal."""
     # Per registration, as the page groups (S05) — `torrent_record_key`.
     not_imported, dead_seeds, dead_reg = set(), set(), set()
     for f in torrent_files:
@@ -3149,6 +3139,24 @@ def count_triage_items(torrent_files):
     # seed, and a hash already listed in its own right is not also a sibling row.
     dead_seeds -= not_imported
     dead_reg   -= (not_imported | dead_seeds)
+    return not_imported, dead_seeds, dead_reg
+
+
+def count_triage_items(torrent_files):
+    """How many rows the Triage page will list — per torrent, not per file.
+
+    The sidebar badge and the Next steps card both read this, so it has to
+    reproduce app.workflows_triage's grouping exactly: not-imported torrents
+    and imported dead seeds collapse to one row per hash (a season pack is one
+    row, not twenty), and every dead cross-seed registration stashed in
+    `dead_siblings` is its own removable row. Counting not-imported *files*
+    instead — what the badge used to do — overcounted multi-file torrents and
+    missed dead registrations entirely.
+
+    Live re-verification can still drop rows that recovered, so this is the
+    audit-time figure: what the page renders before /triage/verify lands.
+    """
+    not_imported, dead_seeds, dead_reg = triage_row_keys(torrent_files)
     return {
         'not_imported':      len(not_imported),
         'dead_seeds':        len(dead_seeds),

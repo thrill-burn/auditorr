@@ -45,7 +45,7 @@ from state import (
     get_state, set_state, try_start_scanning,
     note_workflow_request_start, note_workflow_request_end, workflow_active,
 )
-from audit import run_audit_process, process_health_metrics, compute_upload_stats, compute_previous_upload, _is_not_imported_torrent, cleanup_working_set, _compute_cross_seed_stats, torrent_record_key, SCAN_ONLY_DETAILS, _is_sample_path, pending_exclusion_suggestions
+from audit import run_audit_process, process_health_metrics, compute_upload_stats, compute_previous_upload, _is_not_imported_torrent, cleanup_working_set, _compute_cross_seed_stats, torrent_record_key, SCAN_ONLY_DETAILS, _is_sample_path, pending_exclusion_suggestions, triage_row_keys
 from arr import _test_arr_connection, arr_rescan, arr_search, arr_title_for_folder, fetch_arr_poster, fetch_arr_media_index_result, fetch_arr_media_index_with_roots, media_path_key, VIDEO_EXTENSIONS, queue_records_for_item, queue_record_waiting, arr_year_ok, rank_arr_candidates, test_arr_connections, fetch_arr_indexers, fetch_release_matrix, season_episodes_from_name, sonarr_episodes_by_file, grab_release, normalize_arr_connections, link_base, poll_queue_until_clear, force_manual_import_by_id, force_import_files, get_arr_file_id, read_arr_file_id, parse_release_info_for_path, fetch_arr_all_titles, fetch_arr_all_titles_result, title_match_keys, title_alias_keys, with_title_aliases, compare_release_quality, parse_quality_name, parse_trump_pm, title_soft_match, release_match_cache_clear, _arr_candidate_score, rank_trump_replacements, rank_trumped_candidates, trump_replacements_held, release_quality_rank, sonarr_series_episodes, arr_import_target, _release_group_tag, _release_name_key, parse_release_info, tracker_matches_indexer
 from scripts import (build_cleanup_script, build_dedupe_report, build_dedupe_script,
                      dedupe_script_units, dedupe_group_count)
@@ -4117,11 +4117,37 @@ def workflows_trump_execute():
     return jsonify({**payload, "replayed": False}), code
 
 
+def _triage_rows_gone(regs):
+    """`[[row key, was a dead seed], …]`: the Triage rows of the last audit that
+    left with these registrations, for a removal made on another page.
+
+    Trumped and Prune remove torrents Triage may be counting (a trumped release
+    is a dead seed once its tracker drops it), and only the last audit knows
+    which. Without this the sidebar's badge kept counting them until the next
+    scan. Read from the compact row; none, or a failure, only leaves the badge
+    to that scan. The keys hold infohashes, so they go to the page and never in
+    a log line."""
+    regs = set(regs)
+    if not regs:
+        return []
+    try:
+        with db_read_snapshot() as snap:
+            if not db_has_file_results('triage', conn=snap):
+                return []
+            rows = db_load_file_results('triage', conn=snap)
+        not_imported, dead_seeds, dead_reg = triage_row_keys(rows)
+    except Exception as e:
+        log.warning("Could not read which Triage rows a removal took (%s)", type(e).__name__)
+        return []
+    return [[k, k in dead_seeds] for k in sorted((not_imported | dead_seeds | dead_reg) & regs)]
+
+
 def _trump_remove(cfg, items, before, stages):
     """Remove the confirmed group with its files, and say what left the client.
 
-    Returns `(removed, error)`, where `removed` counts registrations the client
-    no longer lists (`_removal_outcomes`, S09), not what was submitted. The
+    Returns `(removed, error, gone)`, where `removed` counts registrations the
+    client no longer lists (`_removal_outcomes`, S09), not what was submitted,
+    and `gone` is their keys with any that had already left. The
     stage used to read "Removed N torrent(s)" from the submitted count, so the
     same release on two qui instances read as removed while one stayed
     registered on the deleted files (CODE_REVIEW_2026-09-27 CR2, TRUMPED TR22).
@@ -4151,7 +4177,8 @@ def _trump_remove(cfg, items, before, stages):
                    code='removal_unconfirmed')
     else:
         stages.set('remove', 'done', f"Removed {removed} torrent(s) and their files")
-    return removed, error
+    gone = [k for k, o in outcomes.items() if o in ('removed', 'already_gone')]
+    return removed, error, gone
 
 
 def _trump_queue_split(queued, items, release):
@@ -4267,7 +4294,7 @@ def _trump_execute(cfg, data, items, release, grabbing, stages):
     else:
         stages.set('grab', 'skipped', "No replacement was chosen")
 
-    removed, removal_error = 0, ''
+    removed, removal_error, left_client = 0, '', []
     if items and grabbed is False:
         stages.set('remove', 'skipped', "Nothing was removed, because the grab failed — the old "
                                         "torrents and their files are untouched.")
@@ -4288,7 +4315,8 @@ def _trump_execute(cfg, data, items, release, grabbing, stages):
                        code=body.get('code'))
         else:
             stages.acted = True
-            removed, removal_error = _trump_remove(cfg, items, live.get('rows') or [], stages)
+            removed, removal_error, left_client = _trump_remove(
+                cfg, items, live.get('rows') or [], stages)
     else:
         stages.set('remove', 'skipped', "Nothing to remove")
 
@@ -4330,6 +4358,7 @@ def _trump_execute(cfg, data, items, release, grabbing, stages):
     return {"status": status, "removed": removed, "requested": len(items),
             "grabbed": grabbed, "grab_error": grab_error, "removal_error": removal_error,
             "queue_checked": queue_checked, "watch_job_id": watch_job_id,
+            "triage_gone": _triage_rows_gone(left_client),
             "stages": stages.as_list()}, 200
 
 
@@ -6865,7 +6894,7 @@ def workflows_prune_execute():
                                        'under Torrent Source.'}), 403
         plan['_used'] = True
         op = _prune_new_op('execute', op_id, len(ready), now=0, later=0, bins=plan['bins'],
-                           _ctx=plan['_ctx'], _last_seeders=plan['_last_seeders'])
+                           triage_gone=[], _left_client=[], _ctx=plan['_ctx'], _last_seeders=plan['_last_seeders'])
         source = {t['key']: t for t in plan['_titles']}
         op['titles'] = [{'key': t['key'], 'title': t['title'], 'sub': t['sub'], 'units': t['units'],
                          'status': 'waiting', 'stage': None, 'message': None,
@@ -6908,6 +6937,8 @@ def _prune_execute_run(op, cfg):
                      t['status'], t['files'], t['torrents'], t['now'] + t['later'])
     finally:
         op['_ctx'] = None
+        # Before `state`: the page reads the answer once, when it says done.
+        op['triage_gone'] = _triage_rows_gone(op['_left_client'])
         op['state'] = 'done'
         op['finished_at'] = time.time()
         note_workflow_request_end()
@@ -7053,7 +7084,7 @@ def _prune_delete(cfg, op, t):
 
     t['stage'] = 'torrents'
     _prune_rounds_credit(t)
-    trouble = _prune_remove_torrents(cfg, ctx, fresh)
+    trouble = _prune_remove_torrents(cfg, ctx, fresh, gone=op['_left_client'])
     _prune_measure(t, fresh)
     # Every library file is gone, so it's out of Leaving Soon too (P21
     # amendment 1). Said on the row only: in the record it would go stale.
@@ -7076,8 +7107,9 @@ def _prune_delete(cfg, op, t):
     update(status='done', message=message, now=t['now'], later=t['later'])
 
 
-def _prune_remove_torrents(cfg, ctx, fresh):
-    """Remove a title's torrents with their files, or say why not.
+def _prune_remove_torrents(cfg, ctx, fresh, gone):
+    """Remove a title's torrents with their files, or say why not. `gone` is
+    added every registration that left the client.
 
     Checked again first (S01): the arr's delete can take minutes, and a torrent
     added onto these files since would lose them."""
@@ -7117,7 +7149,9 @@ def _prune_remove_torrents(cfg, ctx, fresh):
                                 delete_files=True)
     except sources.SourceConnectionError as e:
         log.warning("Prune: the client refused a removal (%s)", type(e).__name__)
-    left = [o for o in _removal_outcomes(cfg, live, rows).values() if o in ('still_listed', 'unknown')]
+    outcomes = _removal_outcomes(cfg, live, rows)
+    gone += [k for k, o in outcomes.items() if o in ('removed', 'already_gone')]
+    left = [o for o in outcomes.values() if o in ('still_listed', 'unknown')]
     if left:
         return f"{len(left)} of its {len(live)} torrents couldn't be confirmed gone."
     return None

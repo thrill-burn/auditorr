@@ -588,13 +588,18 @@ export default function Config({ lastAuditTime, isScanning, onConfigSaved, theme
     api.exclusionSuggestions().then(r => setExclusionSuggestions(r.suggestions || [])).catch(() => setExclusionSuggestions([]))
   }
 
+  const loadRuns = () => {
+    api.auditHistory().then(data => setAuditRuns(data.runs || [])).catch(() => setAuditRuns([]))
+  }
+
   useEffect(() => {
     loadConfig()
     loadSuggestions()
-    api.auditHistory().then(data => setAuditRuns(data.runs || [])).catch(() => setAuditRuns([]))
+    loadRuns()
   }, [])
-  // A scan that finishes while the page is open writes new suggestions.
-  useAuditComplete(loadSuggestions)
+  // A scan that finishes while the page is open writes new suggestions and a
+  // run of its own.
+  useAuditComplete(() => { loadSuggestions(); loadRuns() })
 
   // The Dashboard's Last scan card opens this page at the Excluded card.
   useEffect(() => {

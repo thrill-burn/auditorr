@@ -612,6 +612,18 @@ def test_leaving_soon_waits_for_every_library_file_to_go(world):
     assert len(db_get_meta(prune.LEAVING_KEY)['titles']) == 1, 'half a pack is still in the library'
 
 
+def test_a_delete_names_the_triage_rows_that_left(world):
+    """The sidebar's Triage badge drops with them, not at the next scan."""
+    rows = [{'path': f'{h}.mkv', 'hash': h, 'imported': True, 'status': 'Seeding',
+             'tracker_health': 'unregistered'} for h in (MOVIE_A, PACK)]
+    with patch.object(app, 'db_has_file_results', return_value=True), \
+         patch.object(app, 'db_load_file_results', return_value=rows):
+        assert _delete(_plan([MOVIE]))['triage_gone'] == [[MOVIE_A, True]]
+        world.fail['remove'] = sources.SourceConnectionError('no')
+        kept = _delete(_plan([S1, S2]), 'op2')
+    assert kept['titles'][0]['status'] == 'partial' and kept['triage_gone'] == []
+
+
 def test_a_title_whose_torrent_stayed_still_leaves_leaving_soon(world):
     held = _leaving(_in_leaving([MOVIE], ('1', '100')))
     world.fail['remove'] = sources.SourceConnectionError('no')
@@ -905,7 +917,7 @@ def test_the_page_drops_a_deleted_title_until_a_scan_that_began_later(world):
 def test_a_record_a_restart_cut_off_says_so(world):
     seen = []
     with patch('app._prune_remove_torrents',
-               side_effect=lambda *a: seen.append(app._prune_page_state(world.cfg)) or None):
+               side_effect=lambda *a, **_k: seen.append(app._prune_page_state(world.cfg)) or None):
         _delete(_plan([MOVIE]))
     assert seen[0]['pruned'][0]['status'] == 'running' and seen[0]['running'] == 'op1'
     db_set_meta(prune.HISTORY_KEY, [{**_records()[0], 'status': 'running', 'op': 'before the restart'}])

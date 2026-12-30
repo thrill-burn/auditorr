@@ -1,11 +1,11 @@
-import React, { useState, useEffect, useMemo } from 'react'
+import React, { useState, useEffect, useMemo, useCallback } from 'react'
 import DatePicker from './DatePicker'
 import { RangePresets } from './FilterBar'
 import TrackerChart from './TrackerChart'
 import CompareTable from './CompareTable'
 import { api } from '../api'
 import { formatBytes } from '../utils'
-import { Segmented } from './workflows/shared'
+import { Segmented, useAuditComplete } from './workflows/shared'
 import { CAPTION, TrendPill, Hero } from './dashKit'
 import { CrossSeedCard, SeededOnlyHereCard, TrackerHealthCard, TrackerDetailModal } from './TrackerPanels'
 
@@ -217,10 +217,14 @@ export default function Trackers({ trackerFileStats, crossSeedStats, allTrackers
 
   const trackerKey = allTrackers.join('|')
 
-  useEffect(() => {
+  const loadStats = useCallback(() => {
     const params = (dateFrom || dateTo) ? { from: dateFrom || undefined, to: dateTo || undefined } : 0
     api.uploadStats(params).then(d => { if (!d.status) setUploadStats(d) }).catch(() => {})
   }, [dateFrom, dateTo])
+  useEffect(() => { loadStats() }, [loadStats])
+  // Each scan adds a snapshot. The cards read App's results, which already
+  // moved with it, so the chart above them has to as well.
+  useAuditComplete(loadStats)
 
   // Reset line visibility to "all" only when the tracker set genuinely changes
   // (poll refreshes produce the same trackerKey, so user toggles are preserved).

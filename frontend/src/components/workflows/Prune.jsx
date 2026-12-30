@@ -622,7 +622,7 @@ function LeavingSoon({ state, diff, size, filtered, today, canUpdate, busy, pend
 
 const SOURCE_NAME = { tautulli: 'Tautulli', plex: 'Plex' }
 
-export default function Prune({ onNavigate }) {
+export default function Prune({ onNavigate, onTriageGone }) {
   const [data, setData] = useState(null)
   const [job, setJob] = useState(null)
   const [error, setError] = useState(null)
@@ -806,6 +806,7 @@ export default function Prune({ onNavigate }) {
   const ended = op && op.state !== 'running' ? op : null
   useEffect(() => {
     if (!ended) return
+    if (ended.triage_gone?.length) onTriageGone?.(ended.triage_gone)
     setSelected(new Set())
     load(false)
     if (!showOp) {

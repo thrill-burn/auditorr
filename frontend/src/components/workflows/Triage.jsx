@@ -928,8 +928,19 @@ function TriageRow({ item, color, checked, onToggle, client, onNavigate, pending
 // own answer becomes correct.
 const DISMISSED = new Set()
 
-export default function Triage({ onNavigate, cleanupCount, initialSearch }) {
+export default function Triage({ onNavigate, cleanupCount, initialSearch, onGone }) {
   const toast = useToast()
+  // Every row that leaves the list goes through one of these two, so the sidebar
+  // badge drops with it (`countRules.js`). `reportGone` alone is for what live
+  // verification found: the next visit finds it again. `dismiss` is for what the
+  // user did, which no re-read of the last audit would show.
+  const reportGone = useCallback(rows => {
+    if (rows.length) onGone?.(rows.map(i => [itemKey(i), i.verdict === 'dead_seed']))
+  }, [onGone])
+  const dismiss = useCallback(rows => {
+    rows.forEach(i => DISMISSED.add(itemKey(i)))
+    reportGone(rows)
+  }, [reportGone])
   const [report,   setReport]   = useState(null)
   const [loading,  setLoading]  = useState(true)
   const [error,    setError]    = useState(null)
@@ -1040,6 +1051,7 @@ export default function Triage({ onNavigate, cleanupCount, initialSearch }) {
     })
     const droppedKeys = new Set([...goneKeys, ...recoveredKeys])
     if (droppedKeys.size > 0) {
+      reportGone(batchItems.filter(it => droppedKeys.has(itemKey(it))))
       setSelected(prev => {
         if (![...droppedKeys].some(k => prev.has(k))) return prev
         const next = new Set(prev)
@@ -1048,7 +1060,7 @@ export default function Triage({ onNavigate, cleanupCount, initialSearch }) {
       })
     }
     return { recovered: recoveredKeys.size, gone: goneKeys.size }
-  }, [])
+  }, [reportGone])
 
   const runVerify = useCallback(async (targets) => {
     const gen = ++verifyGen.current
@@ -1382,13 +1394,13 @@ export default function Triage({ onNavigate, cleanupCount, initialSearch }) {
         .filter(r => r.checked && JSON.stringify(r.file_id ?? null) !== baseline[r.key])
         .map(r => r.key))
       if (landed.size) {
-        landed.forEach(k => DISMISSED.add(k))
+        dismiss(waiting.filter(i => landed.has(itemKey(i))))
         setReport(r => ({ ...r, items: (r?.items || []).filter(i => !landed.has(itemKey(i))) }))
         toast(`${landed.size} import${landed.size === 1 ? '' : 's'} confirmed by Sonarr/Radarr`, 'success')
         waiting = waiting.filter(i => !landed.has(itemKey(i)))
       }
     }
-  }, [toast])
+  }, [toast, dismiss])
 
   // S09 — only rows whose own torrent the client no longer lists leave the page.
   // A removal reports what it *submitted*; the server looks afterwards and says
@@ -1400,8 +1412,9 @@ export default function Triage({ onNavigate, cleanupCount, initialSearch }) {
   const finishRemoval = (resp, failure) => {
     const outcomes = resp.outcomes || {}
     const left = new Set(Object.keys(outcomes).filter(k => outcomes[k] === 'removed' || outcomes[k] === 'already_gone'))
-    const keys = new Set((report?.items || []).filter(i => i.hash && left.has(regKey(i))).map(itemKey))
-    keys.forEach(k => DISMISSED.add(k))
+    const removed = (report?.items || []).filter(i => i.hash && left.has(regKey(i)))
+    const keys = new Set(removed.map(itemKey))
+    dismiss(removed)
     setReport(r => ({ ...r, items: (r?.items || []).filter(i => !keys.has(itemKey(i))) }))
     setSelected(prev => new Set([...prev].filter(k => !keys.has(k))))
     const stuck = deletableItems.filter(i => outcomes[regKey(i)] === 'still_listed' || outcomes[regKey(i)] === 'unknown')
@@ -1512,7 +1525,7 @@ export default function Triage({ onNavigate, cleanupCount, initialSearch }) {
       const failed = (resp.results || []).filter(r => !r.imported)
       if (done.size) {
         toast(`Imported ${done.size} of ${resp.requested} — the library file was replaced`, 'success')
-        done.forEach(k => DISMISSED.add(k))
+        dismiss(forceImportItems.filter(i => done.has(itemKey(i))))
         setReport(r => ({ ...r, items: (r?.items || []).filter(i => !done.has(itemKey(i))) }))
         setSelected(new Set())
       }
@@ -1533,7 +1546,7 @@ export default function Triage({ onNavigate, cleanupCount, initialSearch }) {
     const skipped = dropped.length ? ` ${dropped.join(', ')} skipped: no longer safe to replace.` : ''
     if (replaced.length && !pending.length) {
       toast(`Replaced ${replaced.join(', ')} with ${packName(pack)}. The next scan lists what no longer supplies your library.${skipped}`, 'success')
-      DISMISSED.add(itemKey(pack))
+      dismiss([pack])
       if (seasonKeyOf(pack)) SWITCHED.add(seasonKeyOf(pack))
       setReport(r => ({ ...r, items: (r?.items || []).filter(i => itemKey(i) !== itemKey(pack)) }))
     } else if (replaced.length) {
@@ -1552,7 +1565,7 @@ export default function Triage({ onNavigate, cleanupCount, initialSearch }) {
     const { replaced = [], pending = [] } = resp
     if (replaced.length) {
       toast(`Force imported ${packName(item)} into ${replaced.join(', ')}. The next scan lists the torrent still holding the old file.`, 'success')
-      DISMISSED.add(itemKey(item))
+      dismiss([item])
       setReport(r => ({ ...r, items: (r?.items || []).filter(i => itemKey(i) !== itemKey(item)) }))
       setSelected(prev => new Set([...prev].filter(k => k !== itemKey(item))))
     } else {
@@ -1569,7 +1582,7 @@ export default function Triage({ onNavigate, cleanupCount, initialSearch }) {
       // Only the rows an exclusion actually covers leave; a dead registration
       // in the same selection was never part of this action.
       const keys = new Set(excludableItems.map(itemKey))
-      keys.forEach(k => DISMISSED.add(k))
+      dismiss(excludableItems)
       setReport(r => ({ ...r, items: (r?.items || []).filter(i => !keys.has(itemKey(i))) }))
       setSelected(prev => new Set([...prev].filter(k => !keys.has(k))))
       setConfirmExclude(false)
@@ -1597,7 +1610,7 @@ export default function Triage({ onNavigate, cleanupCount, initialSearch }) {
         : `Excluding ${sugg.patterns.join(', ')} — added ${resp.added} rule${resp.added !== 1 ? 's' : ''}, visible in Config → Excluded Files`,
         resp.refused ? 'warning' : 'success')
       const hit = p => { const lp = p.toLowerCase(); return (sugg.match || []).some(m => lp.includes(m)) }
-      for (const i of (report?.items || [])) if (hit(i.rep_path)) DISMISSED.add(itemKey(i))
+      dismiss((report?.items || []).filter(i => hit(i.rep_path)))
       setReport(r => ({
         ...r,
         items: (r?.items || []).filter(i => !hit(i.rep_path)),

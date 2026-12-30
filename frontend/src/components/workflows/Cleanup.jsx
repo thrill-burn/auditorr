@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react'
 import { api } from '../../api'
 import { formatBytes } from '../../utils'
+import { cleanupTotals } from '../../countRules'
 import { useToast } from '../Toast'
 import {
   WorkflowPage, WorkflowHeader, EmptyState, LoadingRow, WorkflowError, WorkflowWarning, WorkflowCrossLink,
@@ -462,7 +463,7 @@ function EmptyFolders({ empty, shown, selected, onToggle, onToggleAll }) {
 const DISMISSED = new Set()
 const DISMISSED_FOLDERS = new Set()
 
-export default function Cleanup({ onNavigate, onScript, triageCount, initialSearch }) {
+export default function Cleanup({ onNavigate, onScript, triageCount, initialSearch, onGone }) {
   const toast = useToast()
   const [report,   setReport]   = useState(null)
   const [loading,  setLoading]  = useState(true)
@@ -525,7 +526,7 @@ export default function Cleanup({ onNavigate, onScript, triageCount, initialSear
   // search or an age range narrows them too, and a size range reads them as the
   // nothing they free. With no orphans there is no bar, and a filter left in
   // sessionStorage must not narrow them unseen.
-  const filterOn = (report?.file_count ?? 0) > 0
+  const filterOn = allFiles.length > 0
   const folderRows = useMemo(() => (report?.empty_folders?.folders || []).map(f => ({ ...f, size: 0 })), [report])
   const shownFolders = useMemo(
     () => (filterOn ? applyListFilters(folderRows, FILTER_FIELDS, filters).visible : folderRows),
@@ -633,6 +634,7 @@ export default function Cleanup({ onNavigate, onScript, triageCount, initialSear
       toast(resp.message || `Added ${resp.added} exclusion rules`,
             resp.refused ? 'warning' : 'success')
       selected.forEach(k => DISMISSED.add(k))
+      onGone?.([...selected].map(k => [k, false]))   // the badge drops with them (`countRules.js`)
       chosenFolders.forEach(f => DISMISSED_FOLDERS.add(f))
       setReport(r => ({
         ...r,
@@ -653,10 +655,10 @@ export default function Cleanup({ onNavigate, onScript, triageCount, initialSear
     setBusy(null)
   }
 
-  const totalFiles = report?.file_count ?? 0
-  const keeps = report?.keeps_copy || { count: 0, size: 0 }
-  const only  = report?.only_copy  || { count: 0, size: 0 }
-  const unchecked = report?.unverified || { count: 0, size: 0 }
+  // Added up from the rows still here, not the report's totals, which an
+  // exclude since the audit doesn't lower.
+  const totals = useMemo(() => cleanupTotals(groups), [groups])
+  const { file_count: totalFiles, keeps_copy: keeps, only_copy: only, unverified: unchecked } = totals
 
   return (
     <WorkflowPage>
@@ -706,11 +708,11 @@ export default function Cleanup({ onNavigate, onScript, triageCount, initialSear
               sub={`${formatBytes(keeps.size)} · deleting loses nothing`} />
             <StatBox dot="var(--red)" label="Only copy" value={only.count}
               sub={`${formatBytes(only.size)} · deleting is permanent`} />
-            <StatBox label="Total" value={formatBytes(report.total_size)}
-              sub={`${plural(totalFiles, 'file')}${report.path_count > totalFiles ? ` at ${report.path_count} paths` : ''} · ${plural(groups.length, 'folder')}`} />
+            <StatBox label="Total" value={formatBytes(totals.total_size)}
+              sub={`${plural(totalFiles, 'file')}${totals.path_count > totalFiles ? ` at ${totals.path_count} paths` : ''} · ${plural(groups.length, 'folder')}`} />
             {/* Dedupe's words for the same kind of figure, so the two pages
                 that write scripts say "maximum" one way. */}
-            <StatBox label="Frees up to" value={formatBytes(report.freeable_size)}
+            <StatBox label="Frees up to" value={formatBytes(only.size)}
               sub="a maximum — the script reports what it frees" />
             {unchecked.count > 0 && (
               <StatBox dot="var(--yellow)" label="Could not check" value={unchecked.count}
@@ -733,9 +735,7 @@ export default function Cleanup({ onNavigate, onScript, triageCount, initialSear
             items={allFiles} shown={visible.length} unknownHidden={unknownHidden} noun="file"
             unknownNote="the last scan could not read their modified time" />
 
-          {/* `totalFiles` is the server's count, which an exclude since the
-              audit does not lower, so it can be non-zero with no rows left. */}
-          {allFiles.length > 0 && visible.length === 0 && (
+          {visible.length === 0 && (
             <EmptyState
               title="No files match these filters"
               sub={`${plural(allFiles.length, 'orphaned file')}, but none pass the filters above. Clear them to see everything.`}

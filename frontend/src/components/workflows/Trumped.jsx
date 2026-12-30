@@ -437,7 +437,7 @@ function LinkSummary({ group }) {
   )
 }
 
-export default function Trumped({ onNavigate, initialOldTitle, triageDeadSeeds }) {
+export default function Trumped({ onNavigate, initialOldTitle, triageDeadSeeds, onTriageGone }) {
   const toast = useToast()
 
   // Arriving from a Triage dead seed pre-fills the trumped release (TR16).
@@ -681,6 +681,8 @@ export default function Trumped({ onNavigate, initialOldTitle, triageDeadSeeds }
       })
       operationRef.current = null
       setResult(r)
+      // The trumped release may be a dead seed Triage counts, until a scan.
+      if (r.triage_gone?.length) onTriageGone?.(r.triage_gone)
       setOnlyCopy(null)
       if (r.watch_job_id) followImport(r.watch_job_id)
       const parts = []

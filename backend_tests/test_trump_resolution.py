@@ -688,6 +688,20 @@ class TestGrabFirst:
         (_key, fn), _kw = next(c for c in m.meta.call_args_list if c[0][0] == 'ns_progress')
         assert fn({})['trump_torrents'] == 2
 
+    def test_the_answer_names_the_triage_rows_that_left(self):
+        """A trumped release is a dead seed once its tracker drops it, and the
+        sidebar's Triage badge kept counting it until the next scan. One the
+        client kept is still a row."""
+        rows = [{'path': f'{h}.mkv', 'hash': h, 'instance_id': 1, 'imported': True, 'status': 'Seeding',
+                 'tracker_health': 'unregistered'} for h in ('aaa', 'ccc', 'zzz')]
+        key = app.sources.registration_key
+        with patch.object(app, 'db_has_file_results', return_value=True), \
+             patch.object(app, 'db_load_file_results', return_value=rows):
+            resp, _m = _execute(dict(SWAP), sticky={key(1, 'ccc')})
+            assert resp.get_json()['triage_gone'] == [[key(1, 'aaa'), True]]
+            failed, _m = _execute(dict(SWAP), grab=MagicMock(side_effect=RuntimeError('indexer down')))
+            assert failed.get_json()['triage_gone'] == []
+
     def test_a_removal_that_failed_part_way_says_how_many_left(self):
         def _partial(_c, items, delete_files=True):
             raise app.sources.SourceConnectionError('qui HTTP error: 500')
